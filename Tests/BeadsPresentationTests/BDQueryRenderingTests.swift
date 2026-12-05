@@ -99,6 +99,9 @@ struct BDQueryRenderingTests {
         // A value with a single quote is escaped so the line still reads back as one argument.
         let quoted = render([FilterRule(field: .labels, op: .includesAll, values: ["it's"])]).commandLine
         #expect(quoted.contains(#"it'\''s"#), Comment(rawValue: quoted))
+        // A trailing backslash must be escaped before quotes so it doesn't escape the closing quote.
+        let backslash = render([FilterRule(field: .labels, op: .includesAll, values: [#"ends-with-backslash\"#])]).expression
+        #expect(backslash == #"label="ends-with-backslash\\""#, Comment(rawValue: backslash))
     }
 
     @Test("every built-in view renders to a line bd can be given")

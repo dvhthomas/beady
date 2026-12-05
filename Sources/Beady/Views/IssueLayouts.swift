@@ -348,6 +348,10 @@ struct IssueBoardView: View {
         })
         .onAppear(perform: startWatchingKeys)
         .onDisappear(perform: stopWatchingKeys)
+        .onChange(of: ObjectIdentifier(model)) {
+            stopWatchingKeys()
+            startWatchingKeys()
+        }
         .onAppear(perform: wheel.wrappedValue.start)
         .onDisappear(perform: wheel.wrappedValue.stop)
     }
@@ -396,12 +400,16 @@ struct IssueBoardView: View {
 private final class BoardWheelScroller {
     weak var scrollView: NSScrollView?
     private let columnStride: CGFloat
-    private var monitor: Any?
+    nonisolated(unsafe) private var monitor: Any?
     /// Where the glide under way ends, while one is; a notch during the glide moves on from here.
     private var pending: CGFloat?
 
     init(columnStride: CGFloat) {
         self.columnStride = columnStride
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
     }
 
     func start() {
@@ -840,12 +848,23 @@ private struct TableHeaderTooltips: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
             guard let table = NearbyTable.tableView(near: view) else { return }
+            let signature = table.tableColumns.map { "\($0.identifier.rawValue):\($0.title)" }
+            guard coordinator.appliedColumnSignature != signature else { return }
+            coordinator.appliedColumnSignature = signature
             for column in table.tableColumns where column.headerToolTip != column.title {
                 column.headerToolTip = column.title
             }
         }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor
+    final class Coordinator {
+        var appliedColumnSignature: [String] = []
     }
 }
 

@@ -579,6 +579,151 @@ struct LockedBuiltInTests {
         model.layout = .board
         #expect(model.canSave)
     }
+
+    @Test("blockerChoices excludes self, closed beads, existing blockers, and cycle-creating dependents")
+    func blockerChoices() async {
+        let model = await loadedModel()
+        // Wait: in sample snapshot, epic.2.1 is blocked by epic.2; so epic.2 cannot be blocked by epic.2.1.
+        let choices = model.blockerChoices(for: "epic.2").map(\.id)
+        #expect(!choices.contains("epic.2"))
+        #expect(!choices.contains("epic.2.1"))
+        #expect(!choices.contains("done"))
+    }
+
+    @Test("changing a built-in view's layout preserves sidebar totals without recounting")
+    func builtInLayoutPreservesCounts() async {
+        let model = await loadedModel()
+        let before = model.sidebarViews.map(\.count)
+        model.layout = .board
+        #expect(model.sidebarViews.map(\.count) == before)
+    }
+
+    @Test("backup status is checked once per open across reloads and refreshed on backup")
+    func backupCheckedOncePerOpen() async {
+        let store = StubStore([makeIssue("a")])
+        store.backup = BackupStatus(destination: "/tmp/backups", lastSync: t0, databaseSize: "1 KB")
+        let model = WorkspaceModel(title: "demo", store: store, now: { t0 })
+
+        await model.load()
+        await model.load()
+        await model.load()
+        #expect(store.backupStatusCalls == 1)
+
+        await model.backUpNow()
+        #expect(store.backupStatusCalls == 2)
+    }
+
+    @Test("model deallocates after detachUndoManager even with pending debounced saves and undo history")
+    func modelDeallocatesCleanly() async {
+        weak var weakModel: WorkspaceModel?
+        func exercise() async {
+            let defaults = UserDefaults(suiteName: "beady-tests-\(UUID().uuidString)")!
+            let store = MemoryStore([makeIssue("a"), makeIssue("b")])
+            let undo = UndoManager()
+            let model = WorkspaceModel(
+                title: "demo",
+                store: store,
+                preferences: defaults,
+                now: { t0 },
+                liveSaveDelay: .milliseconds(500)
+            )
+            weakModel = model
+            model.attachUndoManager(undo)
+            await model.load()
+            model.searchText = "pending"
+            _ = await model.applyDrop("a", onGroup: StatusCategory.wip.rawValue)
+            model.detachUndoManager()
+        }
+        await exercise()
+        #expect(weakModel == nil, "model should not retain itself across undo or debounced save tasks")
+    }
+
+    @Test("blockerChoices excludes multi-hop dependents even through closed intermediates")
+    func blockerChoicesMultiHop() async {
+        // Chain: a -> b (closed) -> c (open); c still transitively depends on a, so adding c as
+        // a blocker of a would create a cycle.
+        let store = StubStore([
+            makeIssue("a"),
+            makeIssue("b", status: "closed", blockedBy: ["a"], closed: t0),
+            makeIssue("c", blockedBy: ["b"]),
+            makeIssue("d", blockedBy: ["x"]),
+            makeIssue("x"),
+            makeIssue("z", blockedBy: ["y"]),
+            makeIssue("y"),
+        ])
+        let model = WorkspaceModel(title: "demo", store: store, now: { t0 })
+        await model.load()
+
+        let choices = model.blockerChoices(for: "d").map(\.id)
+        #expect(!choices.contains("d"), "excludes self")
+        #expect(!choices.contains("x"), "excludes existing direct blocker")
+        #expect(choices == ["a", "c", "y", "z"], "natural ID order, excluding closed b")
+
+        let aChoices = model.blockerChoices(for: "a").map(\.id)
+        #expect(!aChoices.contains("c"), "excludes transitive dependent c through closed b")
+        #expect(!aChoices.contains("b"), "excludes closed b")
+        #expect(aChoices == ["d", "x", "y", "z"])
+    }
+
+    @Test("parentChoices excludes self, descendants, and closed epics, and updates after reload")
+    func parentChoicesBehavior() async {
+        let store = StubStore([
+            .success(IssueSnapshot(issues: [
+                makeIssue("ep1", type: "epic"),
+                makeIssue("ep2", status: "closed", type: "epic", closed: t0),
+                makeIssue("t1", parent: "ep1"),
+                makeIssue("t1.1", parent: "t1"),
+                makeIssue("leaf"),
+            ])),
+            .success(IssueSnapshot(issues: [
+                makeIssue("ep1", type: "epic"),
+                makeIssue("ep3", type: "epic"),
+                makeIssue("t1", parent: "ep1"),
+            ])),
+        ])
+        let model = WorkspaceModel(title: "demo", store: store, now: { t0 })
+        await model.load()
+
+        #expect(model.parentChoices(for: "t1").map(\.id) == ["ep1"], "excludes t1, descendant t1.1, closed ep2, and childless leaf")
+        #expect(model.parentChoices(for: nil).map(\.id) == ["ep1", "t1"])
+
+        await model.load()
+        #expect(model.parentChoices(for: "t1").map(\.id) == ["ep1", "ep3"])
+    }
+
+    @Test("dependencyStanding and dependencyGraph reflect view filters and reload updates")
+    func dependencyGraphAndStanding() async {
+        let store = StubStore([
+            .success(IssueSnapshot(issues: [
+                makeIssue("a"),
+                makeIssue("b", blockedBy: ["a"]),
+                makeIssue("c", blockedBy: ["b"]),
+            ])),
+            .success(IssueSnapshot(issues: [
+                makeIssue("a"),
+                makeIssue("b", blockedBy: ["a"]),
+                makeIssue("c", blockedBy: ["b"]),
+                makeIssue("d", blockedBy: ["c"]),
+            ])),
+        ])
+        let model = WorkspaceModel(title: "demo", store: store, now: { t0 })
+        await model.load()
+        model.viewID = .everything
+
+        #expect(model.dependencyStanding(of: "b", limitedToView: true, includeFinished: true) == .drawn(before: 1, after: 1))
+        #expect(model.dependencyGraph(limitedToView: true, includeFinished: true).graph.edges.count == 2)
+
+        // Filtering to only "b" hides its dependencies by view.
+        model.searchText = "Issue b"
+        #expect(model.dependencyStanding(of: "b", limitedToView: true, includeFinished: true) == .hidden(byView: true, byFinished: false))
+        #expect(model.dependencyGraph(limitedToView: true, includeFinished: true).graph.nodes.isEmpty)
+
+        // Clearing search and reloading picks up the new edge c -> d.
+        model.searchText = ""
+        await model.load()
+        #expect(model.dependencyStanding(of: "b", limitedToView: true, includeFinished: true) == .drawn(before: 1, after: 2))
+        #expect(model.dependencyGraph(limitedToView: true, includeFinished: true).graph.edges.count == 3)
+    }
 }
 
 @Suite("Display text")

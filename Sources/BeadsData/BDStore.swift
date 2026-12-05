@@ -5,16 +5,50 @@ import Foundation
 /// on its own storage (embedded or server Dolt, migrations), so nothing reads Dolt tables directly.
 /// Only `ChangeRunner` should call `apply`; it wraps it in validation, conflict checks and verification.
 public struct BDStore: BeadsStore {
-    public let gateway: BDGateway
+    private final class CatalogCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entry: (catalog: StatusCatalog, fetchedAt: Date)?
 
-    public init(gateway: BDGateway) {
+        func get(ttl: TimeInterval, now: Date) -> StatusCatalog? {
+            lock.withLock {
+                guard let entry, now.timeIntervalSince(entry.fetchedAt) < ttl else { return nil }
+                return entry.catalog
+            }
+        }
+
+        func set(_ catalog: StatusCatalog, now: Date) {
+            lock.withLock { entry = (catalog, now) }
+        }
+    }
+
+    public let gateway: BDGateway
+    private let catalogTTL: TimeInterval
+    private let now: @Sendable () -> Date
+    private let catalogCache = CatalogCache()
+
+    public init(
+        gateway: BDGateway,
+        catalogTTL: TimeInterval = 300,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.gateway = gateway
+        self.catalogTTL = catalogTTL
+        self.now = now
     }
 
     public func loadSnapshot() async throws -> IssueSnapshot {
         // Sequential on purpose: embedded Dolt serialises access through a file lock.
         let decoded = try decodeIssueList(try await gateway.run(.list))
-        let catalog = (try? await gateway.run(.statuses)).flatMap { try? BDJSON.decodeStatusCatalog($0) }
+        let currentTime = now()
+        let catalog: StatusCatalog?
+        if let cached = catalogCache.get(ttl: catalogTTL, now: currentTime) {
+            catalog = cached
+        } else if let fetched = (try? await gateway.run(.statuses)).flatMap({ try? BDJSON.decodeStatusCatalog($0) }) {
+            catalogCache.set(fetched, now: currentTime)
+            catalog = fetched
+        } else {
+            catalog = nil
+        }
         return IssueSnapshot(
             issues: decoded.issues,
             catalog: catalog ?? .builtIn,

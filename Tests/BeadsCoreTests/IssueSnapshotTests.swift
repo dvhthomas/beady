@@ -110,4 +110,47 @@ struct IssueSnapshotTests {
         #expect(external.isBlocked(a))
         #expect(!external.isBlocked(external.issue("b")!))
     }
+
+    @Test("progress handles parent cycles without looping")
+    func progressCycle() {
+        let cyclic = IssueSnapshot(issues: [
+            makeIssue("a", status: "closed", parent: "b", closed: t0),
+            makeIssue("b", status: "open", parent: "a"),
+        ])
+        #expect(cyclic.progress(of: "a") == Completion(closed: 0, total: 1))
+        #expect(cyclic.progress(of: "b") == Completion(closed: 1, total: 1))
+
+        let threeCycle = IssueSnapshot(issues: [
+            makeIssue("r", status: "open", parent: "c2"),
+            makeIssue("c1", status: "closed", parent: "r", closed: t0),
+            makeIssue("c2", status: "open", parent: "c1"),
+            makeIssue("leaf", status: "closed", parent: "c2", closed: t0),
+        ])
+        #expect(threeCycle.progress(of: "r") == Completion(closed: 2, total: 3))
+        #expect(threeCycle.progress(of: "c1") == Completion(closed: 1, total: 3))
+        #expect(threeCycle.progress(of: "c2") == Completion(closed: 2, total: 3))
+    }
+
+    @Test("batch replacing updates multiple issues, unblocks dependents, and handles edge cases")
+    func batchReplacing() {
+        // Empty and unknown IDs are no-ops.
+        #expect(snapshot.replacing([]).issues == snapshot.issues)
+        #expect(snapshot.replacing([makeIssue("unknown")]).issues == snapshot.issues)
+
+        // Duplicate IDs keep the last replacement; closing a blocker unblocks its dependent.
+        var blocker = snapshot.issue("epic.2")!
+        blocker.status = "open"
+        var blockerClosed = blocker
+        blockerClosed.status = "closed"
+        blockerClosed.closedAt = t0
+        var leaf = snapshot.issue("epic.2.1")!
+        leaf.title = "Unblocked leaf"
+
+        let updated = snapshot.replacing([blocker, blockerClosed, leaf])
+        #expect(updated.issue("epic.2")?.status == "closed")
+        #expect(updated.issue("epic.2.1")?.title == "Unblocked leaf")
+        #expect(!updated.isBlocked(updated.issue("epic.2.1")!))
+        #expect(updated.isReady(updated.issue("epic.2.1")!, now: t0))
+        #expect(updated.progress(of: "epic") == Completion(closed: 2, total: 3))
+    }
 }

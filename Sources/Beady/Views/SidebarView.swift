@@ -1,6 +1,7 @@
 import BeadsCore
 import BeadsPresentation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Navigation only, as in Linear: views and nothing else. Filters live in each view's header,
 /// and anything to do with one bead — including focusing on its subtree — happens in the main
@@ -139,8 +140,8 @@ struct SidebarView: View {
                 Button("Duplicate") { model.duplicateView(entry.id) }
                 Divider()
                 Button("Export…") { run(.exportView(entry.id)) }
-                if let file = exportFile(for: view) {
-                    ShareLink(item: file) { Label("Share…", systemImage: "square.and.arrow.up") }
+                ShareLink(item: ShareableView(view: view), preview: SharePreview(view.exportFilename)) {
+                    Label("Share…", systemImage: "square.and.arrow.up")
                 }
                 Button(AppCommand.copyAsBDCommand(entry.id).title) { run(.copyAsBDCommand(entry.id)) }
                 Divider()
@@ -149,23 +150,20 @@ struct SidebarView: View {
         }
     }
 
-    /// The view as a file in a scratch folder, for the share sheet, which wants a URL. Written
-    /// when the menu opens; a share that never happens costs one tiny file.
-    private func exportFile(for view: IssueView) -> URL? {
-        guard let data = try? view.documentData() else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Beady views", isDirectory: true)
-        let url = folder.appendingPathComponent(view.exportFilename)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
-    }
-
     private var selection: Binding<IssueView.ID?> {
         Binding(get: { model.viewID }, set: { if let id = $0 { model.viewID = id } })
+    }
+}
+
+/// On-demand `Transferable` representation for sharing a `.beadyview` without eagerly writing temp files.
+private struct ShareableView: Transferable {
+    let view: IssueView
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .beadyView) { item in
+            try item.view.documentData()
+        }
+        .suggestedFileName { $0.view.exportFilename }
     }
 }
 

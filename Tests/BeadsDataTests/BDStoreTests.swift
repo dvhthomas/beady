@@ -13,11 +13,60 @@ struct BDStoreLoadingTests {
         BDStore(gateway: BDGateway(workspace: workspace, executable: bd, runner: runner))
     }
 
-    @Test("loading runs only read-only list and statuses")
+    @Test("loading runs only read-only list and statuses, reuses fresh status catalog, and refreshes when stale")
     func readOnlyInvocations() async throws {
-        let runner = FakeRunner { args in args.contains("statuses") ? ok(sampleStatusesJSON) : ok(sampleListJSON) }
-        _ = try await store(runner).loadSnapshot()
-        #expect(runner.invocations.map { Array($0.arguments.dropFirst(2)) } == [BDCommand.list.arguments, BDCommand.statuses.arguments])
+        let clock = Mutable(Date(timeIntervalSince1970: 1_800_000_000))
+        let statusesJSON = Mutable(sampleStatusesJSON)
+        let runner = FakeRunner { args in
+            args.contains("statuses") ? ok(statusesJSON.value) : ok(sampleListJSON)
+        }
+        let s = BDStore(
+            gateway: BDGateway(workspace: workspace, executable: bd, runner: runner),
+            catalogTTL: 300,
+            now: { clock.value }
+        )
+
+        let first = try await s.loadSnapshot()
+        #expect(first.catalog.category(of: "review") == .wip)
+
+        // Within TTL: statuses is not re-run, cached catalog stays effective.
+        clock.value.addTimeInterval(60)
+        let second = try await s.loadSnapshot()
+        #expect(second.catalog.category(of: "review") == .wip)
+
+        // Past TTL: statuses runs again and picks up catalog changes.
+        statusesJSON.value = #"{"custom_statuses": [{"category": "wip", "name": "qa"}]}"#
+        clock.value.addTimeInterval(241)
+        let third = try await s.loadSnapshot()
+        #expect(third.catalog.category(of: "qa") == .wip)
+
+        #expect(runner.invocations.map { Array($0.arguments.dropFirst(2)) } == [
+            BDCommand.list.arguments,
+            BDCommand.statuses.arguments,
+            BDCommand.list.arguments,
+            BDCommand.list.arguments,
+            BDCommand.statuses.arguments,
+        ])
+    }
+
+    @Test("a failed statuses call is not cached")
+    func failedStatusesNotCached() async throws {
+        let statusCalls = Mutable(0)
+        let runner = FakeRunner { args in
+            if args.contains("statuses") {
+                statusCalls.value += 1
+                return statusCalls.value == 1
+                    ? CommandResult(exitCode: 1, stdout: Data(), stderr: "temporary error")
+                    : ok(sampleStatusesJSON)
+            }
+            return ok(sampleListJSON)
+        }
+        let s = store(runner)
+        let first = try await s.loadSnapshot()
+        #expect(first.catalog == .builtIn)
+        let second = try await s.loadSnapshot()
+        #expect(second.catalog.category(of: "review") == .wip)
+        #expect(statusCalls.value == 2)
     }
 
     @Test("builds a snapshot using the database's own status categories")

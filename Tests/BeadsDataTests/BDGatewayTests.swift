@@ -380,6 +380,41 @@ struct BDGatewayActivityTests {
         try await Task.sleep(for: .milliseconds(1800))
         #expect(hits.value == 1, "six file writes in a burst should mean one reload, not six")
     }
+
+    @Test("stopping a watcher during a pending settle window drops the callback cleanly and releases the watcher")
+    func stopCancelsPendingSettle() async throws {
+        let (workspace, _) = try makeWorkspace(interactions: "")
+        let hits = Mutable(0)
+        weak var weakWatcher: BDChangeWatcher?
+        func startAndStop() async throws {
+            let watcher = BDChangeWatcher(path: workspace.beadsDirectory.path, settle: 0.4) { hits.value += 1 }
+            weakWatcher = watcher
+            try await Task.sleep(for: .milliseconds(200))
+            try Data("write".utf8).write(to: workspace.beadsDirectory.appendingPathComponent("last-touched"))
+            try await Task.sleep(for: .milliseconds(100))
+            watcher.stop()
+        }
+        try await startAndStop()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(hits.value == 0)
+        #expect(weakWatcher == nil, "watcher should deallocate once stopped and released")
+    }
+
+    @Test("writes after stop never invoke the callback")
+    func writesAfterStopIgnored() async throws {
+        let (workspace, _) = try makeWorkspace(interactions: "")
+        let armed = Mutable(false)
+        let hitsAfterStop = Mutable(0)
+        let watcher = BDChangeWatcher(path: workspace.beadsDirectory.path, settle: 0.2) {
+            if armed.value { hitsAfterStop.value += 1 }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        watcher.stop()
+        armed.value = true
+        try Data("after-stop".utf8).write(to: workspace.beadsDirectory.appendingPathComponent("last-touched"))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(hitsAfterStop.value == 0)
+    }
 }
 
 @Suite("bd's chatter stays out of the app")

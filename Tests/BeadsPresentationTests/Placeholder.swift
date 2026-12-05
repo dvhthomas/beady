@@ -165,8 +165,15 @@ final class StubStore: BeadsStore, @unchecked Sendable {
         }
     }
 
+    private(set) var backupStatusCalls = 0
+
     func versions(of id: IssueID, limit: Int) async throws -> [IssueVersion] { [] }
-    func backupStatus() async throws -> BackupStatus { backup }
+    func backupStatus() async throws -> BackupStatus {
+        lock.withLock {
+            backupStatusCalls += 1
+            return backup
+        }
+    }
     func configureBackup(folder: String) async throws { backup = BackupStatus(destination: folder, lastSync: t0, databaseSize: "1 KB") }
     func syncBackup() async throws {
         if let destination = backup.destination {

@@ -340,6 +340,9 @@ private struct IssueDetailContent: View {
                 Text(Self.markdown(text))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .environment(\.openURL, OpenURLAction { url in
+                        MarkdownLinks.allows(url) ? .systemAction : .discarded
+                    })
             }
         }
     }
@@ -596,7 +599,10 @@ private struct GraphPaneDivider: View {
                         startHeight.wrappedValue = start
                         ui.graphPaneHeight = min(max(start - drag.translation.height, Self.range.lowerBound), Self.range.upperBound)
                     }
-                    .onEnded { _ in startHeight.wrappedValue = nil },
+                    .onEnded { _ in
+                        startHeight.wrappedValue = nil
+                        ui.saveGraphPaneHeight()
+                    },
                 including: resizes ? .all : .none
             )
     }

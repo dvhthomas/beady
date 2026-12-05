@@ -31,8 +31,7 @@ struct DependencyGraphView: View {
     private static let margin: CGFloat = 32
 
     var body: some View {
-        let graph = Self.currentGraph(model: model, ui: ui)
-        let positions = graph.layout()
+        let (graph, positions) = Self.currentGraph(model: model, ui: ui)
         // In the pane, a selected bead the graph doesn't draw leaves nothing to read, zoom or
         // scope: the statement says what's true of it, and carries its own way to the rest.
         let notDrawnID = embedded ? model.selection.flatMap { graph.contains($0) ? nil : $0 } : nil
@@ -69,26 +68,28 @@ struct DependencyGraphView: View {
         .background(theme.background)
         .onAppear(perform: startWatchingKeys)
         .onDisappear(perform: stopWatchingKeys)
+        .onChange(of: ObjectIdentifier(model)) {
+            stopWatchingKeys()
+            startWatchingKeys()
+        }
     }
 
     /// The graph as currently asked for: the view's beads or the whole database, with or
-    /// without finished work. Static so the key monitor can rebuild it outside the view.
-    private static func currentGraph(model: WorkspaceModel, ui: WorkspaceUI) -> DependencyGraph {
-        DependencyGraph(
-            model.snapshot ?? IssueSnapshot(issues: []),
-            limitedTo: ui.graphFollowsView ? Set(model.visibleIssues.map(\.id)) : nil,
-            includeFinished: ui.graphIncludesFinished
-        )
+    /// without finished work. Static so the key monitor can reuse the cached graph outside the view.
+    private static func currentGraph(
+        model: WorkspaceModel,
+        ui: WorkspaceUI
+    ) -> (graph: DependencyGraph, positions: [IssueID: DependencyGraph.Position]) {
+        model.dependencyGraph(limitedToView: ui.graphFollowsView, includeFinished: ui.graphIncludesFinished)
     }
 
     /// Where the selected bead stands in the graph as the pane would draw it; nil with nothing
     /// selected. The pane's header reads it open or closed.
     static func standing(model: WorkspaceModel, ui: WorkspaceUI) -> DependencyStanding? {
-        guard let id = model.selection, let snapshot = model.snapshot else { return nil }
-        return DependencyGraph.standing(
+        guard let id = model.selection, model.snapshot != nil else { return nil }
+        return model.dependencyStanding(
             of: id,
-            in: snapshot,
-            limitedTo: ui.graphFollowsView ? Set(model.visibleIssues.map(\.id)) : nil,
+            limitedToView: ui.graphFollowsView,
             includeFinished: ui.graphIncludesFinished
         )
     }
@@ -140,8 +141,8 @@ struct DependencyGraphView: View {
             case 124: direction = .right
             default: return event
             }
-            let graph = Self.currentGraph(model: model, ui: ui)
-            guard let next = graph.neighbour(of: ui.graphFocus, direction: direction) else { return nil }
+            let (graph, positions) = Self.currentGraph(model: model, ui: ui)
+            guard let next = graph.neighbour(of: ui.graphFocus, direction: direction, positions: positions) else { return nil }
             ui.graphFocus = next
             model.selection = next
             return nil
@@ -249,9 +250,11 @@ struct DependencyGraphView: View {
     // MARK: The graph
 
     private func canvas(_ graph: DependencyGraph, _ positions: [IssueID: DependencyGraph.Position]) -> some View {
-        let focus = focusID.flatMap { id in graph.nodes.contains { $0.id == id } ? id : nil }
+        let focus = focusID.flatMap { id in graph.contains(id) ? id : nil }
         let upstream = focus.map(graph.upstream(of:)) ?? []
         let downstream = focus.map(graph.downstream(of:)) ?? []
+        let upstreamChain = focus.map { upstream.union([$0]) } ?? []
+        let downstreamCluster = focus.map { downstream.union([$0]) } ?? []
         let zoom = ui.graphZoom
         let columns = (positions.values.map(\.column).max() ?? 0) + 1
         let rows = (positions.values.map(\.row).max() ?? 0) + 1
@@ -266,7 +269,14 @@ struct DependencyGraphView: View {
                     Canvas { context, _ in
                         for edge in graph.edges {
                             guard let from = positions[edge.from], let to = positions[edge.to] else { continue }
-                            let style = edgeStyle(edge, focus: focus, upstream: upstream, downstream: downstream)
+                            let style = edgeStyle(
+                                edge,
+                                focus: focus,
+                                upstream: upstream,
+                                upstreamChain: upstreamChain,
+                                downstream: downstream,
+                                downstreamCluster: downstreamCluster
+                            )
                             drawEdge(from: from, to: to, style: style, zoom: zoom, in: &context)
                         }
                     }
@@ -418,13 +428,18 @@ struct DependencyGraphView: View {
     }
 
     /// Bold for the chain that has to finish first, tinted for what's waiting, faint otherwise.
-    private func edgeStyle(_ edge: DependencyGraph.Edge, focus: IssueID?, upstream: Set<IssueID>, downstream: Set<IssueID>) -> EdgeStyle {
-        guard let focus else { return EdgeStyle(color: theme.secondaryText, width: 1.2, opacity: 0.7) }
-        let upstreamChain = upstream.union([focus])
+    private func edgeStyle(
+        _ edge: DependencyGraph.Edge,
+        focus: IssueID?,
+        upstream: Set<IssueID>,
+        upstreamChain: Set<IssueID>,
+        downstream: Set<IssueID>,
+        downstreamCluster: Set<IssueID>
+    ) -> EdgeStyle {
+        guard focus != nil else { return EdgeStyle(color: theme.secondaryText, width: 1.2, opacity: 0.7) }
         if upstream.contains(edge.from), upstreamChain.contains(edge.to) {
             return EdgeStyle(color: theme.text, width: 3, opacity: 1)
         }
-        let downstreamCluster = downstream.union([focus])
         if downstreamCluster.contains(edge.from), downstream.contains(edge.to) {
             return EdgeStyle(color: theme.accent, width: 2, opacity: 0.9)
         }

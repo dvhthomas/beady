@@ -181,4 +181,38 @@ struct ViewStatePersistenceTests {
         let reopened = await makeModel(defaults)
         #expect(reopened.layout == .board, "and it recovers by saving again")
     }
+
+    @Test("debounced live persistence defers disk writes until quiet and flushes on demand")
+    func debouncedLivePersistence() async throws {
+        let defaults = scratchDefaults()
+        let model = WorkspaceModel(
+            title: "demo",
+            store: MemoryStore([makeIssue("a")]),
+            preferences: defaults,
+            now: { t0 },
+            liveSaveDelay: .milliseconds(150)
+        )
+        await model.load()
+
+        // Rapid typing should not hit preferences synchronously.
+        model.searchText = "a"
+        model.searchText = "ab"
+        model.searchText = "abc"
+        #expect((await makeModel(defaults)).searchText == "")
+
+        // Once the debounce window settles, the latest search is persisted.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect((await makeModel(defaults)).searchText == "abc")
+
+        // flushLiveState persists pending changes immediately without waiting.
+        model.searchText = "flush-now"
+        #expect((await makeModel(defaults)).searchText == "abc")
+        model.flushLiveState()
+        #expect((await makeModel(defaults)).searchText == "flush-now")
+
+        // detachUndoManager flushes any pending live state before teardown.
+        model.searchText = "on-detach"
+        model.detachUndoManager()
+        #expect((await makeModel(defaults)).searchText == "on-detach")
+    }
 }

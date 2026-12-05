@@ -89,7 +89,33 @@ public final class WorkspaceModel {
     /// The saved views and what is live on top of each, written back on every change — but only
     /// the parts that changed: a search keystroke touches what's live, never the Library folder.
     private var library = ViewLibrary() {
-        didSet { library.save(changedFrom: oldValue, to: viewsDirectory, preferences: preferences) }
+        didSet { saveLibraryChanges(from: oldValue) }
+    }
+
+    @ObservationIgnored private let liveSaveDelay: Duration
+    @ObservationIgnored private var pendingLiveSave: Task<Void, Never>?
+
+    private func saveLibraryChanges(from old: ViewLibrary) {
+        guard liveSaveDelay > .zero else {
+            library.save(changedFrom: old, to: viewsDirectory, preferences: preferences)
+            return
+        }
+        library.saveViewsAndOffers(changedFrom: old, to: viewsDirectory, preferences: preferences)
+        guard library.live != old.live, let preferences else { return }
+        pendingLiveSave?.cancel()
+        pendingLiveSave = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: self?.liveSaveDelay ?? .zero)
+            guard !Task.isCancelled, let self else { return }
+            self.library.saveLive(to: preferences)
+            self.pendingLiveSave = nil
+        }
+    }
+
+    public func flushLiveState() {
+        guard let pendingLiveSave else { return }
+        pendingLiveSave.cancel()
+        self.pendingLiveSave = nil
+        library.saveLive(to: preferences)
     }
 
     @ObservationIgnored private let store: any BeadsStore
@@ -122,6 +148,7 @@ public final class WorkspaceModel {
     /// Where the journal has been read up to, when it's on.
     @ObservationIgnored private var journalFeed = JournalFeed()
     @ObservationIgnored private var journalChecked = false
+    @ObservationIgnored private var backupChecked = false
     /// Whether this open has had its chance to turn the journal on; it gets one.
     @ObservationIgnored private var journalDecided = false
     @ObservationIgnored private let journalPolicy: JournalPolicy
@@ -141,10 +168,12 @@ public final class WorkspaceModel {
         journalPolicy: JournalPolicy = .manual,
         /// How often this workspace was left syncing by itself, and where to note a new choice.
         syncCadence: SyncCadence = .manual,
-        noteSyncCadence: ((SyncCadence) -> Void)? = nil
+        noteSyncCadence: ((SyncCadence) -> Void)? = nil,
+        liveSaveDelay: Duration = .zero
     ) {
         self.autoSync = AutoSync(cadence: syncCadence)
         self.noteSyncCadence = noteSyncCadence
+        self.liveSaveDelay = liveSaveDelay
         self.title = title
         self.store = store
         self.allowsWriting = allowsWriting
@@ -200,7 +229,10 @@ public final class WorkspaceModel {
         if let log = await readActivity(since: now().addingTimeInterval(-activityWindow)) {
             noteActivity(log)
         }
-        await refreshBackupStatus()
+        if !backupChecked {
+            await refreshBackupStatus()
+            backupChecked = true
+        }
         do {
             snapshot = try await store.loadSnapshot()
             reapplyDesiredMarks()
@@ -441,6 +473,40 @@ public final class WorkspaceModel {
     @ObservationIgnored private var boardColumnsCache: (key: BoardKey, nests: Bool, columns: [BoardColumnModel])?
     @ObservationIgnored private var boardSplitCache: (key: BoardKey, split: BoardSplit?)?
 
+    private struct GroupsKey: Equatable {
+        let generation: Int
+        let filter: ViewFilter
+        let ordering: IssueSort
+        let grouping: IssueGrouping
+    }
+
+    @ObservationIgnored private var groupsCache: (key: GroupsKey, groups: [IssueGroupModel])?
+
+    private struct OutlineKey: Equatable {
+        let generation: Int
+        let filter: ViewFilter
+        let ordering: IssueSort
+        let collapsed: Set<IssueID>
+    }
+
+    @ObservationIgnored private var outlineCache: (key: OutlineKey, rows: [OutlineRow])?
+
+    private struct GraphKey: Equatable {
+        let generation: Int
+        let filter: ViewFilter?
+        let includeFinished: Bool
+    }
+
+    @ObservationIgnored private var graphCache: (key: GraphKey, graph: DependencyGraph, positions: [IssueID: DependencyGraph.Position])?
+
+    private struct ChoiceKey: Equatable {
+        let generation: Int
+        let id: IssueID?
+    }
+
+    @ObservationIgnored private var parentChoicesCache: (key: ChoiceKey, choices: [Issue])?
+    @ObservationIgnored private var blockerChoicesCache: (key: ChoiceKey, choices: [Issue])?
+
     private var visibleKey: VisibleKey {
         VisibleKey(generation: dataGeneration, filter: filter, ordering: ordering)
     }
@@ -465,7 +531,47 @@ public final class WorkspaceModel {
     }
 
     public var groups: [IssueGroupModel] {
-        makeGroups(grouping, including: [])
+        let key = GroupsKey(generation: dataGeneration, filter: filter, ordering: ordering, grouping: grouping)
+        if let cached = groupsCache, cached.key == key { return cached.groups }
+        let built = makeGroups(key.grouping, including: [])
+        groupsCache = (key, built)
+        return built
+    }
+
+    public func dependencyGraph(
+        limitedToView: Bool,
+        includeFinished: Bool
+    ) -> (graph: DependencyGraph, positions: [IssueID: DependencyGraph.Position]) {
+        guard let snapshot else {
+            return (DependencyGraph(IssueSnapshot(issues: [])), [:])
+        }
+        let key = GraphKey(
+            generation: dataGeneration,
+            filter: limitedToView ? filter : nil,
+            includeFinished: includeFinished
+        )
+        if let cached = graphCache, cached.key == key {
+            return (cached.graph, cached.positions)
+        }
+        let visible = limitedToView ? Set(visibleIssues.map(\.id)) : nil
+        let graph = DependencyGraph(snapshot, limitedTo: visible, includeFinished: includeFinished)
+        let positions = graph.layout()
+        graphCache = (key, graph, positions)
+        return (graph, positions)
+    }
+
+    public func dependencyStanding(
+        of id: IssueID,
+        limitedToView: Bool,
+        includeFinished: Bool
+    ) -> DependencyStanding {
+        guard let snapshot else { return .unconnected }
+        let (graph, _) = dependencyGraph(limitedToView: limitedToView, includeFinished: includeFinished)
+        if graph.contains(id) {
+            return .drawn(before: graph.upstream(of: id).count, after: graph.downstream(of: id).count)
+        }
+        let visible = limitedToView ? Set(visibleIssues.map(\.id)) : nil
+        return DependencyGraph.standing(of: id, in: snapshot, limitedTo: visible, includeFinished: includeFinished)
     }
 
     /// Board columns. A board needs columns, so no grouping means lifecycle columns. While editing,
@@ -1242,9 +1348,16 @@ public final class WorkspaceModel {
     /// Marks clicked but not yet confirmed, re-applied after a reload so a refresh landing
     /// mid-write doesn't flicker them.
     private func reapplyDesiredMarks() {
+        guard let snapshot, !desiredMarks.isEmpty else { return }
+        var updatedByID: [IssueID: Issue] = [:]
         for (key, on) in desiredMarks {
-            setMarkLocally(key.mark, on: on, for: key.id)
+            guard var issue = updatedByID[key.id] ?? snapshot.issue(key.id) else { continue }
+            var labels = issue.labels.filter { $0 != key.mark.label }
+            if on { labels.append(key.mark.label) }
+            issue.labels = labels
+            updatedByID[key.id] = issue
         }
+        self.snapshot = snapshot.replacing(Array(updatedByID.values))
     }
 
     /// Filters the current view by a mark's label, using the ordinary labels rule so it reads as
@@ -1280,15 +1393,21 @@ public final class WorkspaceModel {
         snapshot?.issue(id)?.has(mark) ?? false
     }
 
+    private struct ViewFilterKey: Equatable {
+        let id: IssueView.ID
+        let filter: ViewFilter
+    }
+
     /// The sidebar badges depend only on the saved filters and the data, so typing in search
-    /// must not recount them: one pass fills every view's total, remembered until the data or
-    /// the saved views change.
-    @ObservationIgnored private var totalsCache: (generation: Int, views: [IssueView], totals: [IssueView.ID: Int])?
+    /// or changing a built-in's layout must not recount them: one pass fills every view's total,
+    /// remembered until the data or any view's saved filter changes.
+    @ObservationIgnored private var totalsCache: (generation: Int, filters: [ViewFilterKey], totals: [IssueView.ID: Int])?
 
     /// What a view's own filter matches, for the sidebar badge.
     private func total(in view: IssueView) -> Int {
         guard let snapshot else { return 0 }
-        if let cached = totalsCache, cached.generation == dataGeneration, cached.views == library.views {
+        let filterKeys = library.views.map { ViewFilterKey(id: $0.id, filter: $0.filter) }
+        if let cached = totalsCache, cached.generation == dataGeneration, cached.filters == filterKeys {
             return cached.totals[view.id] ?? 0
         }
         let now = now()
@@ -1296,7 +1415,7 @@ public final class WorkspaceModel {
         for view in library.views {
             totals[view.id] = snapshot.issues.lazy.filter { view.filter.matches($0, in: snapshot, now: now) }.count
         }
-        totalsCache = (dataGeneration, library.views, totals)
+        totalsCache = (dataGeneration, filterKeys, totals)
         return totals[view.id] ?? 0
     }
 
@@ -1334,11 +1453,14 @@ public final class WorkspaceModel {
     /// with children — minus itself, its own descendants and anything finished.
     public func parentChoices(for id: IssueID?) -> [Issue] {
         guard let snapshot else { return [] }
+        let key = ChoiceKey(generation: dataGeneration, id: id)
+        if let cached = parentChoicesCache, cached.key == key { return cached.choices }
         let excluded: Set<IssueID> = id.map { Set([$0] + snapshot.descendants(of: $0).map(\.id)) } ?? []
-        return snapshot.issues
+        let choices = snapshot.issues
             .filter { !excluded.contains($0.id) && !snapshot.isDone($0) }
             .filter { $0.type == "epic" || !snapshot.children(of: $0.id).isEmpty }
-            .sorted { $0.id < $1.id }
+        parentChoicesCache = (key, choices)
+        return choices
     }
 
     /// How much of a bead's subtree is done; nil for a bead with no children.
@@ -1349,7 +1471,11 @@ public final class WorkspaceModel {
     // MARK: Tree expansion
 
     public var outlineRows: [OutlineRow] {
-        OutlineRow.flatten(tree, collapsed: collapsed)
+        let key = OutlineKey(generation: dataGeneration, filter: filter, ordering: ordering, collapsed: collapsed)
+        if let cached = outlineCache, cached.key == key { return cached.rows }
+        let rows = OutlineRow.flatten(tree, collapsed: collapsed)
+        outlineCache = (key, rows)
+        return rows
     }
 
     public func toggleExpansion(of id: IssueID) {
@@ -1500,6 +1626,7 @@ public final class WorkspaceModel {
     /// Lets go of the undo manager before this model does: registrations target this model
     /// without retaining it, so they must not outlive it.
     public func detachUndoManager() {
+        flushLiveState()
         undoManager?.removeAllActions(withTarget: self)
         undoManager = nil
     }
@@ -1649,14 +1776,23 @@ public final class WorkspaceModel {
     /// already in the way and anything that would close a loop.
     public func blockerChoices(for id: IssueID) -> [Issue] {
         guard let snapshot, let issue = snapshot.issue(id) else { return [] }
+        let key = ChoiceKey(generation: dataGeneration, id: id)
+        if let cached = blockerChoicesCache, cached.key == key { return cached.choices }
         let already = Set(snapshot.blockers(of: issue).map(\.id))
-        return snapshot.issues
-            .filter { $0.id != id && !already.contains($0.id) && !snapshot.isDone($0) }
-            .filter { candidate in
-                ChangeValidator.problems(for: .setBlocker(id, blocker: candidate.id, on: true), in: snapshot)
-                    .allSatisfy { $0.severity != .error }
-            }
-            .sorted { $0.id < $1.id }
+        var waitingOnThis: Set<IssueID> = [id]
+        var queue = snapshot.dependents(of: id).map(\.id)
+        var head = 0
+        while head < queue.count {
+            let next = queue[head]
+            head += 1
+            guard waitingOnThis.insert(next).inserted else { continue }
+            queue.append(contentsOf: snapshot.dependents(of: next).map(\.id))
+        }
+        let choices = snapshot.issues.filter {
+            !waitingOnThis.contains($0.id) && !already.contains($0.id) && !snapshot.isDone($0)
+        }
+        blockerChoicesCache = (key, choices)
+        return choices
     }
 
     /// Proposes an exact status, for a form that lists bd's own statuses.
@@ -1865,9 +2001,8 @@ public final class WorkspaceModel {
 
     /// Puts in-flight previews back on top of a freshly loaded snapshot.
     private func reapplyOptimisticDrops() {
-        guard var updated = snapshot else { return }
-        for issue in optimisticIssues.values { updated = updated.replacing(issue) }
-        snapshot = updated
+        guard let snapshot, !optimisticIssues.isEmpty else { return }
+        self.snapshot = snapshot.replacing(Array(optimisticIssues.values))
     }
 
     /// Runs the safe write and settles the outcome: the journal entry (with its Undo where the
@@ -1919,8 +2054,15 @@ public final class WorkspaceModel {
     /// Remembers that a write of ours landed (or may have), and forgets stale entries.
     private func noteOwnWrite(_ id: IssueID?) {
         guard let id else { return }
-        let cutoff = now().addingTimeInterval(-activityWindow * 2)
-        ownWrites[id] = (ownWrites[id] ?? []).filter { $0 >= cutoff } + [now()]
+        let now = self.now()
+        let cutoff = now.addingTimeInterval(-activityWindow * 2)
+        ownWrites[id] = (ownWrites[id] ?? []).filter { $0 >= cutoff } + [now]
+        if ownWrites.count > 64 {
+            for key in Array(ownWrites.keys) where key != id {
+                let fresh = (ownWrites[key] ?? []).filter { $0 >= cutoff }
+                ownWrites[key] = fresh.isEmpty ? nil : fresh
+            }
+        }
     }
 
     private func record(_ pending: PendingChange, issueID: IssueID?, error: Error?) {

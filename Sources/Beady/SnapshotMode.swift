@@ -3,6 +3,7 @@ import BeadsCore
 import BeadsPresentation
 import SwiftUI
 
+#if DEBUG
 /// Dev aid for verifying the UI without a window on screen:
 ///
 ///     BEADY_SNAPSHOT_DIR=/tmp/shots Beady --workspace /path/to/project
@@ -1144,3 +1145,4 @@ enum SnapshotMode {
         exit(1)
     }
 }
+#endif

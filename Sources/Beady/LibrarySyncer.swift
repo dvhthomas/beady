@@ -63,13 +63,17 @@ final class LibrarySyncer {
     private let store: UbiquitousLibraryStore
     private let preferences: UserDefaults
     private let onPulled: () -> Void
-    private var observer: NSObjectProtocol?
+    nonisolated(unsafe) private var observer: NSObjectProtocol?
 
     init(directory: URL, store: UbiquitousLibraryStore, preferences: UserDefaults, onPulled: @escaping () -> Void) {
         self.directory = directory
         self.store = store
         self.preferences = preferences
         self.onPulled = onPulled
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     func start() {

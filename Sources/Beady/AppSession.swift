@@ -256,7 +256,8 @@ final class AppSession {
                     noteTurnedOn: { [weak self] in self?.rememberJournalTurnedOn(at: path) }
                 ),
                 syncCadence: syncCadence(at: path),
-                noteSyncCadence: { [weak self] in self?.rememberSyncCadence($0, at: path) }
+                noteSyncCadence: { [weak self] in self?.rememberSyncCadence($0, at: path) },
+                liveSaveDelay: .milliseconds(300)
             )
             openError = nil
             ui.currentWorkspacePath = path
@@ -461,7 +462,7 @@ final class AppSession {
         var failures: [String] = []
         for url in urls {
             do {
-                try model.importViews(fromDocument: Data(contentsOf: url))
+                try model.importViews(fromDocument: ViewLibrary.readDocument(at: url))
             } catch {
                 failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
@@ -505,6 +506,7 @@ final class AppSession {
         NSPasteboard.general.setString(query.commandLine, forType: .string)
     }
 
+    #if DEBUG
     /// SnapshotMode's refresh harness only: one status change made through a second gateway — a
     /// separate bd process, the way an agent outside this app writes. Lives here because the
     /// composition root is the one place that may touch the data layer.
@@ -512,8 +514,10 @@ final class AppSession {
         guard let workspace else { return }
         _ = try await BDGateway.open(workspace.projectDirectory).run(.setStatus(id, status))
     }
+    #endif
 
     func close() {
+        model?.flushLiveState()
         watcher?.stop()
         watcher = nil
         model = nil
@@ -580,9 +584,9 @@ final class AppSession {
     private func rememberPrefix(of model: WorkspaceModel, at path: String) {
         withObservationTracking {
             _ = model.snapshot
-        } onChange: { [weak self] in
+        } onChange: { [weak self, weak model] in
             Task { @MainActor in
-                guard let self, self.model === model else { return }
+                guard let self, let model, self.model === model else { return }
                 if let prefix = model.issuePrefix, let preferences = self.preferences {
                     var prefixes = preferences.dictionary(forKey: Self.prefixesKey) as? [String: String] ?? [:]
                     if prefixes[path] != prefix {

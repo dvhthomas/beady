@@ -91,16 +91,35 @@ public struct DependencyGraph: Sendable {
         limitedTo visible: Set<IssueID>? = nil,
         includeFinished: Bool = true
     ) -> DependencyStanding {
-        let drawn = DependencyGraph(snapshot, limitedTo: visible, includeFinished: includeFinished)
-        if drawn.contains(id) {
+        guard let issue = snapshot.issue(id) else { return .unconnected }
+        let incidentEdges: [(from: Issue, to: Issue)] = issue.dependencies
+            .compactMap { dependency -> (Issue, Issue)? in
+                guard dependency.kind == .blocks, dependency.dependsOnID != id,
+                      let blocking = snapshot.issue(dependency.dependsOnID) else { return nil }
+                return (blocking, issue)
+            } + snapshot.dependents(of: id).compactMap { dependent -> (Issue, Issue)? in
+                guard dependent.id != id else { return nil }
+                return (issue, dependent)
+            }
+        guard !incidentEdges.isEmpty else { return .unconnected }
+
+        func hasEdge(limitedTo scope: Set<IssueID>?, includeFinished: Bool) -> Bool {
+            incidentEdges.contains { edge in
+                if let scope, !(scope.contains(edge.from.id) && scope.contains(edge.to.id)) { return false }
+                if !includeFinished, snapshot.isDone(edge.from) || snapshot.isDone(edge.to) { return false }
+                return true
+            }
+        }
+
+        if hasEdge(limitedTo: visible, includeFinished: includeFinished) {
+            let drawn = DependencyGraph(snapshot, limitedTo: visible, includeFinished: includeFinished)
             return .drawn(before: drawn.upstream(of: id).count, after: drawn.downstream(of: id).count)
         }
-        guard DependencyGraph(snapshot).contains(id) else { return .unconnected }
         // Which switch brings it back. Finished work is tried first: it keeps to this view.
-        if !includeFinished, DependencyGraph(snapshot, limitedTo: visible).contains(id) {
+        if !includeFinished, hasEdge(limitedTo: visible, includeFinished: true) {
             return .hidden(byView: false, byFinished: true)
         }
-        if visible != nil, DependencyGraph(snapshot, includeFinished: includeFinished).contains(id) {
+        if visible != nil, hasEdge(limitedTo: nil, includeFinished: includeFinished) {
             return .hidden(byView: true, byFinished: false)
         }
         return .hidden(byView: true, byFinished: true)
@@ -157,7 +176,10 @@ public struct DependencyGraph: Sendable {
     /// steps across stacked groups of work. The top-left node when `id` is nil or not drawn;
     /// nil when there is nowhere to go, so the focus stays put at an edge.
     public func neighbour(of id: IssueID?, direction: Direction) -> IssueID? {
-        let positions = layout()
+        neighbour(of: id, direction: direction, positions: layout())
+    }
+
+    public func neighbour(of id: IssueID?, direction: Direction, positions: [IssueID: Position]) -> IssueID? {
         guard let id, let place = positions[id] else {
             return positions.min { ($0.value.row, $0.value.column, $0.key) < ($1.value.row, $1.value.column, $1.key) }?.key
         }
@@ -242,8 +264,10 @@ public struct DependencyGraph: Sendable {
         var remaining = Dictionary(uniqueKeysWithValues: ids.map { ($0, blockers[$0]?.count ?? 0) })
         var queue = ids.filter { remaining[$0] == 0 }.sorted()
         var layers: [IssueID: Int] = [:]
-        while !queue.isEmpty {
-            let id = queue.removeFirst()
+        var head = 0
+        while head < queue.count {
+            let id = queue[head]
+            head += 1
             layers[id] = ((blockers[id] ?? []).compactMap { layers[$0] }.max() ?? -1) + 1
             for next in (dependents[id] ?? []).sorted() {
                 remaining[next, default: 0] -= 1

@@ -16,6 +16,39 @@ struct BDExecutableLocatorTests {
         #expect(try locator.locate().path == "/custom/bd")
     }
 
+    @Test("relative BD_PATH is ignored")
+    func relativeOverrideIgnored() throws {
+        let locator = BDExecutableLocator(
+            environment: ["BD_PATH": "./bd", "PATH": "/usr/bin"],
+            homeDirectory: home,
+            isExecutable: { $0 == "./bd" || $0 == "/opt/homebrew/bin/bd" }
+        )
+        #expect(try locator.locate().path == "/opt/homebrew/bin/bd")
+    }
+
+    @Test("directory BD_PATH is rejected on the real filesystem")
+    func directoryOverrideRejected() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fakeBinDir = dir.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeBinDir, withIntermediateDirectories: true)
+        let fakeBD = fakeBinDir.appendingPathComponent("bd")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeBD)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBD.path)
+
+        let locator = BDExecutableLocator(
+            environment: ["BD_PATH": dir.path, "PATH": fakeBinDir.path],
+            homeDirectory: dir
+        )
+        #expect(try locator.locate().standardizedFileURL == fakeBD.standardizedFileURL)
+
+        let fallback = BDExecutableLocator(
+            environment: ["BD_PATH": dir.path, "PATH": ""],
+            homeDirectory: dir.appendingPathComponent("empty")
+        )
+        #expect((try? fallback.locate().standardizedFileURL) != dir.standardizedFileURL)
+    }
+
     @Test("searches PATH before well-known install locations, without duplicates")
     func searchOrder() {
         let locator = BDExecutableLocator(
@@ -266,5 +299,35 @@ struct ProcessCommandRunnerTests {
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(await waitUntil(seconds: 6) { kill(pid, 0) != 0 }, "process \(pid) survived cancellation")
+    }
+
+    @Test("runaway stdout fails with unreadableOutput and terminates the child")
+    func stdoutCap() async throws {
+        let pidFile = try makeTempDirectory().appendingPathComponent("pid")
+        let script = "echo $$ > '\(pidFile.path)'; exec yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let runner = ProcessCommandRunner(maxStdoutBytes: 32_768)
+        let started = Date()
+        await #expect(throws: BeadsDataError.self) {
+            try await runner.run(sh, arguments: ["-c", script], timeout: 10)
+        }
+        #expect(Date().timeIntervalSince(started) < 5)
+        if let pid = readPID(pidFile) {
+            #expect(await waitUntil(seconds: 6) { kill(pid, 0) != 0 }, "process \(pid) survived stdout cap")
+        }
+    }
+
+    @Test("runaway stderr fails with unreadableOutput and terminates the child")
+    func stderrCap() async throws {
+        let pidFile = try makeTempDirectory().appendingPathComponent("pid")
+        let script = "echo $$ > '\(pidFile.path)'; exec yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2"
+        let runner = ProcessCommandRunner(maxStderrBytes: 16_384)
+        let started = Date()
+        await #expect(throws: BeadsDataError.self) {
+            try await runner.run(sh, arguments: ["-c", script], timeout: 10)
+        }
+        #expect(Date().timeIntervalSince(started) < 5)
+        if let pid = readPID(pidFile) {
+            #expect(await waitUntil(seconds: 6) { kill(pid, 0) != 0 }, "process \(pid) survived stderr cap")
+        }
     }
 }
