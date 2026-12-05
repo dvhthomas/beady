@@ -46,15 +46,21 @@ public struct ProcessCommandRunner: CommandRunning {
     private let interruptGrace: TimeInterval
     /// After the second SIGINT, how long before SIGKILL.
     private let killGrace: TimeInterval
+    private let maxStdoutBytes: Int
+    private let maxStderrBytes: Int
 
     public init(
         environment: [String: String] = ProcessCommandRunner.defaultEnvironment(),
         interruptGrace: TimeInterval = 10,
-        killGrace: TimeInterval = 5
+        killGrace: TimeInterval = 5,
+        maxStdoutBytes: Int = 64 * 1024 * 1024,
+        maxStderrBytes: Int = 4 * 1024 * 1024
     ) {
         self.environment = environment
         self.interruptGrace = interruptGrace
         self.killGrace = killGrace
+        self.maxStdoutBytes = maxStdoutBytes
+        self.maxStderrBytes = maxStderrBytes
     }
 
     /// Dolt's name for the branch it force-pushes beside `refs/dolt/data` on every push to a git
@@ -88,7 +94,14 @@ public struct ProcessCommandRunner: CommandRunning {
     /// With `.interrupt`, cancellation doesn't throw: the process is asked to stop and what it
     /// then reports is returned, exit code and all.
     public func run(_ executable: URL, arguments: [String], directory: URL?, timeout: TimeInterval, stop: StopStyle) async throws -> CommandResult {
-        let run = ProcessRun(executable: executable, arguments: arguments, directory: directory, environment: environment)
+        let run = ProcessRun(
+            executable: executable,
+            arguments: arguments,
+            directory: directory,
+            environment: environment,
+            maxStdoutBytes: maxStdoutBytes,
+            maxStderrBytes: maxStderrBytes
+        )
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 run.start(timeout: timeout, continuation: continuation)
@@ -112,9 +125,20 @@ private final class ProcessRun: @unchecked Sendable {
     /// After SIGTERM, how long before SIGKILL. bd traps SIGTERM to flush pending work.
     private static let killGrace: TimeInterval = 2
 
+    private final class ExitToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var exited = false
+
+        var isExited: Bool { lock.withLock { exited } }
+        func markExited() { lock.withLock { exited = true } }
+    }
+
     private let process = Process()
     private let stdoutPipe = Pipe()
     private let stderrPipe = Pipe()
+    private let exitToken = ExitToken()
+    private let maxStdoutBytes: Int
+    private let maxStderrBytes: Int
 
     private let lock = NSLock()
     private var stdout = Data()
@@ -125,11 +149,22 @@ private final class ProcessRun: @unchecked Sendable {
     private var cancelled = false
     private var interruptRequested = false
     private var timedOut = false
+    private var outputExceeded = false
     private var timeoutSeconds = 0
     private var continuation: CheckedContinuation<CommandResult, Error>?
     private var timeoutWork: DispatchWorkItem?
+    private var escalationWork: [DispatchWorkItem] = []
 
-    init(executable: URL, arguments: [String], directory: URL?, environment: [String: String]) {
+    init(
+        executable: URL,
+        arguments: [String],
+        directory: URL?,
+        environment: [String: String],
+        maxStdoutBytes: Int,
+        maxStderrBytes: Int
+    ) {
+        self.maxStdoutBytes = maxStdoutBytes
+        self.maxStderrBytes = maxStderrBytes
         process.executableURL = executable
         process.arguments = arguments
         process.currentDirectoryURL = directory
@@ -154,12 +189,32 @@ private final class ProcessRun: @unchecked Sendable {
                     self?.pipeClosed()
                     return
                 }
-                self.lock.withLock {
-                    if isStdout { self.stdout.append(chunk) } else { self.stderr.append(chunk) }
+                let exceeded = self.lock.withLock {
+                    if isStdout {
+                        if self.stdout.count + chunk.count > self.maxStdoutBytes {
+                            self.outputExceeded = true
+                            return true
+                        }
+                        self.stdout.append(chunk)
+                    } else {
+                        if self.stderr.count + chunk.count > self.maxStderrBytes {
+                            self.outputExceeded = true
+                            return true
+                        }
+                        self.stderr.append(chunk)
+                    }
+                    return false
+                }
+                if exceeded {
+                    handle.readabilityHandler = nil
+                    self.outputLimitHit()
                 }
             }
         }
-        process.terminationHandler = { [weak self] _ in self?.processExited() }
+        process.terminationHandler = { [weak self, exitToken] _ in
+            exitToken.markExited()
+            self?.processExited()
+        }
 
         do {
             try process.run()
@@ -216,12 +271,29 @@ private final class ProcessRun: @unchecked Sendable {
         let pid = process.processIdentifier
         let graces = lock.withLock { interruptGraces }
         process.interrupt()
-        DispatchQueue.global().asyncAfter(deadline: .now() + graces.second) { [self] in
-            guard !lock.withLock({ exited }) else { return }
+        let first = DispatchWorkItem { [weak self] in
+            guard let self, !self.lock.withLock({ self.exited }) else { return }
             kill(pid, SIGINT)
-            DispatchQueue.global().asyncAfter(deadline: .now() + graces.kill) { [self] in
-                if !lock.withLock({ exited }) { kill(pid, SIGKILL) }
+            let second = DispatchWorkItem { [weak self] in
+                guard let self, !self.lock.withLock({ self.exited }) else { return }
+                kill(pid, SIGKILL)
             }
+            let shouldSchedule = self.lock.withLock {
+                guard !self.exited else { return false }
+                self.escalationWork.append(second)
+                return true
+            }
+            if shouldSchedule {
+                DispatchQueue.global().asyncAfter(deadline: .now() + graces.kill, execute: second)
+            }
+        }
+        let shouldSchedule = lock.withLock {
+            guard !exited else { return false }
+            escalationWork.append(first)
+            return true
+        }
+        if shouldSchedule {
+            DispatchQueue.global().asyncAfter(deadline: .now() + graces.second, execute: first)
         }
     }
 
@@ -255,6 +327,9 @@ private final class ProcessRun: @unchecked Sendable {
             if cancelled {
                 return .failure(CancellationError())
             }
+            if outputExceeded {
+                return .failure(BeadsDataError.unreadableOutput(detail: "bd output exceeded the safety limit"))
+            }
             if timedOut {
                 return .failure(BeadsDataError.timedOut(seconds: timeoutSeconds))
             }
@@ -265,6 +340,11 @@ private final class ProcessRun: @unchecked Sendable {
             ))
         }
         finish(outcome)
+    }
+
+    private func outputLimitHit() {
+        stop()
+        finish(.failure(BeadsDataError.unreadableOutput(detail: "bd output exceeded the safety limit")))
     }
 
     /// Stops the process, but reports the timeout only once it has exited (or the kill backstop
@@ -279,8 +359,16 @@ private final class ProcessRun: @unchecked Sendable {
         }
         guard shouldStop else { return }
         stop()
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace + 1) { [self] in
-            finish(.failure(BeadsDataError.timedOut(seconds: seconds)))
+        let fallback = DispatchWorkItem { [weak self] in
+            self?.finish(.failure(BeadsDataError.timedOut(seconds: seconds)))
+        }
+        let shouldSchedule = lock.withLock {
+            guard continuation != nil, !exited else { return false }
+            escalationWork.append(fallback)
+            return true
+        }
+        if shouldSchedule {
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace + 1, execute: fallback)
         }
     }
 
@@ -288,24 +376,29 @@ private final class ProcessRun: @unchecked Sendable {
     private func stop() {
         guard process.isRunning else { return }
         let pid = process.processIdentifier
+        let token = exitToken
         process.terminate()
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) { [self] in
-            if !lock.withLock({ exited }) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
+            if !token.isExited {
                 kill(pid, SIGKILL)
             }
         }
     }
 
     private func finish(_ result: Result<CommandResult, Error>) {
-        let (pending, work) = lock.withLock {
+        let (pending, work, escalations) = lock.withLock {
             defer {
                 continuation = nil
                 timeoutWork = nil
+                escalationWork.removeAll()
+                stdout = Data()
+                stderr = Data()
             }
-            return (continuation, timeoutWork)
+            return (continuation, timeoutWork, escalationWork)
         }
         guard let pending else { return }
         work?.cancel()
+        for item in escalations { item.cancel() }
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
         pending.resume(with: result)

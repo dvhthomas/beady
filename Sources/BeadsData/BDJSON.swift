@@ -149,14 +149,15 @@ public enum BDJSON {
     /// `bd history <id> --json`: one entry per Dolt commit, each with a snapshot of the issue.
     /// The commit date is used rather than the issue's `updated_at`, which several commits share.
     public static func decodeHistory(_ data: Data) throws -> [IssueVersion] {
-        guard let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let rows = try? decoder.decode([LenientHistoryCommit].self, from: data) else {
             throw DecodingFailure(detail: "bd history didn't return a list of commits")
         }
         return rows.compactMap { row in
-            guard let date = parseDate(row["CommitDate"] as? String),
-                  let issueObject = row["Issue"],
-                  let issueData = try? JSONSerialization.data(withJSONObject: [issueObject]),
-                  let issue = try? decodeIssueList(issueData).issues.first
+            guard let commit = row.record,
+                  let date = parseDate(commit.commitDate),
+                  let issue = commit.issue?.record?.toDomain()
             else { return nil }
             return IssueVersion(date: date, issue: issue)
         }
@@ -216,7 +217,7 @@ public enum BDJSON {
     }
 
     public static func decodeIssueList(_ data: Data) throws -> DecodedIssues {
-        if String(decoding: data, as: UTF8.self).allSatisfy(\.isWhitespace) {
+        if data.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) {
             return DecodedIssues(issues: [], unreadableCount: 0)
         }
         let decoder = JSONDecoder()
@@ -267,6 +268,24 @@ private struct LenientIssueRecord: Decodable {
 
     init(from decoder: Decoder) throws {
         record = try? IssueRecord(from: decoder)
+    }
+}
+
+private struct LenientHistoryCommit: Decodable {
+    let record: HistoryCommitRecord?
+
+    init(from decoder: Decoder) throws {
+        record = try? HistoryCommitRecord(from: decoder)
+    }
+}
+
+private struct HistoryCommitRecord: Decodable {
+    let commitDate: String?
+    let issue: LenientIssueRecord?
+
+    private enum CodingKeys: String, CodingKey {
+        case commitDate = "CommitDate"
+        case issue = "Issue"
     }
 }
 

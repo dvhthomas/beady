@@ -83,6 +83,57 @@ struct ViewLibraryFilesTests {
         #expect(try ViewLibrary.views(fromDocument: data) == [view])
         #expect(view.exportFilename == "Agent tiles.beadyview")
         #expect(makeView("a/b: c", id: "x").exportFilename == "a-b- c.beadyview")
+        #expect(makeView("..\u{0000}.hidden\n", id: "x").exportFilename == "hidden.beadyview")
+        #expect(makeView("...", id: "x").exportFilename == "view.beadyview")
+    }
+
+    @Test("oversized, directory, and symlink view documents behave safely")
+    func readDocumentValidation() throws {
+        let directory = scratchDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // Rejects a directory.
+        let subdir = directory.appendingPathComponent("folder.beadyview", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdir, withIntermediateDirectories: true)
+        #expect(throws: ViewImportError.notAView) {
+            try ViewLibrary.readDocument(at: subdir)
+        }
+
+        // Rejects an oversized regular file.
+        let bigURL = directory.appendingPathComponent("huge.beadyview")
+        try Data(repeating: 0x20, count: ViewLibrary.maximumDocumentBytes + 1).write(to: bigURL)
+        #expect(throws: ViewImportError.notAView) {
+            try ViewLibrary.readDocument(at: bigURL)
+        }
+
+        // Accepts a symlink to a valid regular .beadyview file.
+        let validData = try makeView("Linked", id: "linked").documentData()
+        let realFile = directory.appendingPathComponent("real.beadyview")
+        try validData.write(to: realFile)
+        let linkedFile = directory.appendingPathComponent("link.beadyview")
+        try FileManager.default.createSymbolicLink(at: linkedFile, withDestinationURL: realFile)
+        #expect(try ViewLibrary.readDocument(at: linkedFile) == validData)
+
+        // Rejects symlinks to an oversized file or a directory.
+        let linkedBig = directory.appendingPathComponent("link-big.beadyview")
+        try FileManager.default.createSymbolicLink(at: linkedBig, withDestinationURL: bigURL)
+        #expect(throws: ViewImportError.notAView) {
+            try ViewLibrary.readDocument(at: linkedBig)
+        }
+        let linkedDir = directory.appendingPathComponent("link-dir.beadyview")
+        try FileManager.default.createSymbolicLink(at: linkedDir, withDestinationURL: subdir)
+        #expect(throws: ViewImportError.notAView) {
+            try ViewLibrary.readDocument(at: linkedDir)
+        }
+
+        // LibrarySyncFolder.read skips oversized files while still loading valid ones.
+        let syncDir = directory.appendingPathComponent("sync", isDirectory: true)
+        try FileManager.default.createDirectory(at: syncDir, withIntermediateDirectories: true)
+        try validData.write(to: syncDir.appendingPathComponent("linked.beadyview"))
+        try Data(repeating: 0x20, count: ViewLibrary.maximumDocumentBytes + 1)
+            .write(to: syncDir.appendingPathComponent("oversized.beadyview"))
+        let side = LibrarySyncFolder.read(syncDir)
+        #expect(Set(side.entries.keys) == [IssueView.ID("linked")])
     }
 
     @Test("importing a view whose id is taken gives it a fresh id and a suffixed name; the file's built-in flag is ignored")

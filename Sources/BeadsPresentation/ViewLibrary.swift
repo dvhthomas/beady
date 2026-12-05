@@ -68,6 +68,19 @@ public struct ViewLibrary: Equatable, Sendable {
     public static let fileExtension = "beadyview"
     /// An array of views, for "send me your views".
     public static let bundleExtension = "beadyviews"
+    /// Maximum size of a `.beadyview` / `.beadyviews` document read from disk.
+    public static let maximumDocumentBytes = 1_048_576
+
+    /// Reads a view document only if it resolves to a regular file within `maximumDocumentBytes`.
+    public static func readDocument(at url: URL) throws -> Data {
+        let resolved = url.resolvingSymlinksInPath()
+        let values = try resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true else { throw ViewImportError.notAView }
+        if let size = values.fileSize, size > maximumDocumentBytes { throw ViewImportError.notAView }
+        let data = try Data(contentsOf: resolved)
+        guard data.count <= maximumDocumentBytes else { throw ViewImportError.notAView }
+        return data
+    }
 
     /// Reads the library back: views from the folder when there is one, what's live and the
     /// offers from preferences. Views an older Beady kept in preferences move to the folder once,
@@ -117,7 +130,7 @@ public struct ViewLibrary: Equatable, Sendable {
         let files = names.filter { $0.hasSuffix(".\(fileExtension)") }.sorted()
         guard !files.isEmpty else { return nil }
         return files.compactMap { name in
-            guard let data = FileManager.default.contents(atPath: directory.appendingPathComponent(name).path) else { return nil }
+            guard let data = try? readDocument(at: directory.appendingPathComponent(name)) else { return nil }
             return (try? views(fromDocument: data))?.first
         }
     }
@@ -149,8 +162,12 @@ public struct ViewLibrary: Equatable, Sendable {
     /// search, and the folder only ever says what's saved, so typing must not touch the disk:
     /// the saved views are written only when one of them actually changed.
     public func save(changedFrom old: ViewLibrary, to directory: URL?, preferences: UserDefaults?) {
-        if views != old.views { saveViews(to: directory, preferences: preferences) }
+        saveViewsAndOffers(changedFrom: old, to: directory, preferences: preferences)
         if live != old.live { saveLive(to: preferences) }
+    }
+
+    public func saveViewsAndOffers(changedFrom old: ViewLibrary, to directory: URL?, preferences: UserDefaults?) {
+        if views != old.views { saveViews(to: directory, preferences: preferences) }
         if offers != old.offers { saveOffers(to: preferences) }
     }
 
@@ -162,7 +179,7 @@ public struct ViewLibrary: Equatable, Sendable {
         }
     }
 
-    private func saveLive(to preferences: UserDefaults?) {
+    public func saveLive(to preferences: UserDefaults?) {
         // A dictionary keyed by a struct doesn't encode as a JSON object, so one record per view,
         // in a stable order.
         let live = live.map { SavedViewState(view: $0.key, state: $0.value) }.sorted { $0.view.rawValue < $1.view.rawValue }
@@ -317,10 +334,18 @@ public extension IssueView {
         return try encoder.encode(self)
     }
 
-    /// `Agent tiles.beadyview`, with the characters a file name can't carry replaced.
+    /// `Agent tiles.beadyview`, with path separators, control characters and leading dots removed.
     var exportFilename: String {
-        let safe = name.map { ["/", ":"].contains($0) ? "-" : $0 }
-        return "\(String(safe)).\(ViewLibrary.fileExtension)"
+        let sanitized = name.unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) }
+            .map { scalar -> Character in
+                let ch = Character(scalar)
+                return ch == "/" || ch == ":" ? "-" : ch
+            }
+        var stem = String(sanitized)
+        while stem.hasPrefix(".") { stem.removeFirst() }
+        if stem.isEmpty { stem = "view" }
+        return "\(stem).\(ViewLibrary.fileExtension)"
     }
 }
 

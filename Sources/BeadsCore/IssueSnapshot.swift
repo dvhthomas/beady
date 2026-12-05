@@ -47,11 +47,35 @@ public struct IssueSnapshot: Sendable {
 
         // Computed once per load: views ask for progress on many rows on every render.
         var completion: [IssueID: Completion] = [:]
+        var memo: [IssueID: Set<IssueID>] = [:]
+        var visiting: Set<IssueID> = []
+        func descendantIDs(of parent: IssueID) -> Set<IssueID>? {
+            if let cached = memo[parent] { return cached }
+            guard visiting.insert(parent).inserted else { return nil }
+            defer { visiting.remove(parent) }
+            var result: Set<IssueID> = []
+            for child in children[parent] ?? [] where child != parent {
+                guard index[child] != nil else { continue }
+                result.insert(child)
+                guard let sub = descendantIDs(of: child) else { return nil }
+                result.formUnion(sub)
+            }
+            memo[parent] = result
+            return result
+        }
         for parent in children.keys {
-            let all = Self.descendants(of: parent, childIDs: children, byID: index)
-            guard !all.isEmpty else { continue }
-            let closed = all.filter { catalog.category(of: $0.status) == .done }.count
-            completion[parent] = Completion(closed: closed, total: all.count)
+            let allIDs: [IssueID]
+            if let fast = descendantIDs(of: parent) {
+                allIDs = Array(fast)
+            } else {
+                allIDs = Self.descendants(of: parent, childIDs: children, byID: index).map(\.id)
+            }
+            guard !allIDs.isEmpty else { continue }
+            let closed = allIDs.filter { id in
+                guard let issue = index[id] else { return false }
+                return catalog.category(of: issue.status) == .done
+            }.count
+            completion[parent] = Completion(closed: closed, total: allIDs.count)
         }
 
         self.issues = sorted
@@ -156,13 +180,26 @@ public struct IssueSnapshot: Sendable {
             || !externalBlockers(of: issue).isEmpty
     }
 
-    /// Closed vs total across all descendants; nil for leaves.
     /// The same snapshot with one bead replaced. Indexes are rebuilt, so blocked flags and
     /// completion stay consistent; it's cheap enough to do on a keystroke.
     public func replacing(_ issue: Issue) -> IssueSnapshot {
         guard byID[issue.id] != nil else { return self }
         return IssueSnapshot(
             issues: issues.map { $0.id == issue.id ? issue : $0 },
+            catalog: catalog,
+            unreadableRecordCount: unreadableRecordCount
+        )
+    }
+
+    /// Replaces several issues in a single snapshot rebuild.
+    public func replacing(_ replacements: [Issue]) -> IssueSnapshot {
+        let byReplacement = Dictionary(
+            replacements.filter { byID[$0.id] != nil }.map { ($0.id, $0) },
+            uniquingKeysWith: { _, last in last }
+        )
+        guard !byReplacement.isEmpty else { return self }
+        return IssueSnapshot(
+            issues: issues.map { byReplacement[$0.id] ?? $0 },
             catalog: catalog,
             unreadableRecordCount: unreadableRecordCount
         )

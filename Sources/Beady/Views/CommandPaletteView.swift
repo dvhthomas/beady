@@ -123,15 +123,16 @@ struct CommandPaletteView: View {
         let run = run
         let onClose = onClose
         monitor.wrappedValue = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { @MainActor event in
-            let results = CommandCatalog.results(for: ui.paletteQuery, model: model, workspaces: ui.recentWorkspaces, current: ui.currentWorkspacePath)
             switch event.keyCode {
             case 126, 125: // up, down
+                let results = CommandCatalog.results(for: ui.paletteQuery, model: model, workspaces: ui.recentWorkspaces, current: ui.currentWorkspacePath)
                 // With nothing to move through, let the field have the key rather than eating it.
                 guard !results.isEmpty else { return event }
                 let delta = event.keyCode == 126 ? -1 : 1
                 ui.paletteHighlight = (ui.paletteHighlight + delta + results.count) % results.count
                 return nil
             case 36, 76: // return, enter
+                let results = CommandCatalog.results(for: ui.paletteQuery, model: model, workspaces: ui.recentWorkspaces, current: ui.currentWorkspacePath)
                 guard results.indices.contains(ui.paletteHighlight) else { return event }
                 run(results[ui.paletteHighlight])
                 return nil

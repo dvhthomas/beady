@@ -34,7 +34,12 @@ public struct BDExecutableLocator: Sendable {
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        isExecutable: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+        isExecutable: @escaping @Sendable (String) -> Bool = { path in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
+                && FileManager.default.isExecutableFile(atPath: path)
+        }
     ) {
         self.environment = environment
         self.homeDirectory = homeDirectory
@@ -58,7 +63,7 @@ public struct BDExecutableLocator: Sendable {
     }
 
     public func locate() throws -> URL {
-        if let override = environment["BD_PATH"], !override.isEmpty, isExecutable(override) {
+        if let override = environment["BD_PATH"], !override.isEmpty, override.hasPrefix("/"), isExecutable(override) {
             return URL(fileURLWithPath: override)
         }
         let all = candidates()

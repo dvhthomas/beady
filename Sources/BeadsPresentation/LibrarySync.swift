@@ -137,7 +137,7 @@ public enum LibrarySyncFolder {
         let manager = FileManager.default
         for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(".\(ViewLibrary.fileExtension)") {
             let url = directory.appendingPathComponent(name)
-            guard let data = manager.contents(atPath: url.path),
+            guard let data = try? ViewLibrary.readDocument(at: url),
                   let view = (try? ViewLibrary.views(fromDocument: data))?.first, !view.isBuiltIn,
                   // The id comes from the file's content, not its name: one that couldn't be a
                   // file name must never enter the store, where another Mac would write by it.

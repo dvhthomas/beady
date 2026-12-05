@@ -112,6 +112,24 @@ struct DoltRemoteTests {
         #expect(DoltRemote(name: "o", url: "https://host/org/repo@v2").displayURL == "https://host/org/repo@v2")
     }
 
+    @Test("stripping credentials removes HTTP/HTTPS tokens while keeping SSH login usernames")
+    func strippedCredentials() {
+        #expect(DoltRemote.strippedCredentials(from: "https://user:secret@github.com/org/repo.git") == "https://github.com/org/repo.git")
+        #expect(DoltRemote.strippedCredentials(from: "https://ghp_token@github.com/org/repo.git") == "https://github.com/org/repo.git")
+        #expect(DoltRemote.strippedCredentials(from: "git+https://x-access-token:ghp_secret@github.com/org/repo") == "git+https://github.com/org/repo")
+        #expect(DoltRemote.strippedCredentials(from: "https://user:pass@example.com:8443/org/repo.git") == "https://example.com:8443/org/repo.git")
+        #expect(DoltRemote.strippedCredentials(from: "https://user:pass@example.com") == "https://example.com")
+        // SSH login usernames without passwords must stay intact so SSH auth works.
+        #expect(DoltRemote.strippedCredentials(from: "ssh://git@github.com/org/repo.git") == "ssh://git@github.com/org/repo.git")
+        #expect(DoltRemote.strippedCredentials(from: "git+ssh://git@github.com/org/repo.git") == "git+ssh://git@github.com/org/repo.git")
+        let sshWithPass = DoltRemote.strippedCredentials(from: "ssh://git:secret@github.com/org/repo.git")
+        #expect(!sshWithPass.contains("secret"))
+        #expect(sshWithPass == "ssh://git@github.com/org/repo.git" || sshWithPass == "ssh://github.com/org/repo.git")
+        // SCP-style SSH and @ in URL paths are preserved.
+        #expect(DoltRemote.strippedCredentials(from: "git@github.com:org/repo.git") == "git@github.com:org/repo.git")
+        #expect(DoltRemote.strippedCredentials(from: "https://host/org/repo@v2") == "https://host/org/repo@v2")
+    }
+
     @Test("git-hosted remotes are the ones whose data rides in a git repository")
     func gitHosted() {
         #expect(DoltRemote(name: "origin", url: "git+ssh://git@github.com/org/repo.git").isGitHosted)

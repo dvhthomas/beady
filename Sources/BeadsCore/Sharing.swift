@@ -17,6 +17,32 @@ public struct DoltRemote: Equatable, Sendable {
     /// True when the data travels through a git repository, under `refs/dolt/data`.
     public var isGitHosted: Bool { url.hasPrefix("git+") }
 
+    /// Removes embedded secrets (`user:secret@`, or `token@` on non-SSH URLs) while preserving
+    /// SSH login usernames (such as `ssh://git@github.com/...`) and the `git+` transport prefix.
+    public static func strippedCredentials(from url: String) -> String {
+        let hasGitPrefix = url.hasPrefix("git+")
+        var text = hasGitPrefix ? String(url.dropFirst(4)) : url
+        if let schemeRange = text.range(of: "://") {
+            let scheme = text[..<schemeRange.lowerBound].lowercased()
+            let slash = text[schemeRange.upperBound...].firstIndex(of: "/") ?? text.endIndex
+            if let at = text[schemeRange.upperBound..<slash].lastIndex(of: "@") {
+                let userinfo = text[schemeRange.upperBound..<at]
+                if scheme == "ssh" {
+                    if let colon = userinfo.firstIndex(of: ":") {
+                        if colon == userinfo.startIndex {
+                            text.removeSubrange(schemeRange.upperBound...at)
+                        } else {
+                            text.removeSubrange(colon..<at)
+                        }
+                    }
+                } else {
+                    text.removeSubrange(schemeRange.upperBound...at)
+                }
+            }
+        }
+        return hasGitPrefix ? "git+" + text : text
+    }
+
     /// The URL without Dolt's transport prefix and without any credentials, for showing.
     public var displayURL: String {
         var text = url.hasPrefix("git+") ? String(url.dropFirst(4)) : url

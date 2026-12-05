@@ -515,11 +515,15 @@ struct ClickWatcher: NSViewRepresentable {
     final class Coordinator {
         var except: @MainActor (CGPoint, NSWindow) -> Bool
         var onClick: @MainActor () -> Void
-        private var monitor: Any?
+        nonisolated(unsafe) private var monitor: Any?
 
         init(except: @escaping @MainActor (CGPoint, NSWindow) -> Bool, onClick: @escaping @MainActor () -> Void) {
             self.except = except
             self.onClick = onClick
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
         }
 
         func watch(_ view: NSView) {

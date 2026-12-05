@@ -148,7 +148,11 @@ public enum BDQueryRendering {
     /// A value with a space or a character the parser reads as an operator is quoted.
     static func quoted(_ value: String) -> String {
         let plain = value.allSatisfy { $0.isLetter || $0.isNumber || "-_.:/@+".contains($0) }
-        return plain && !value.isEmpty ? value : "\"\(value.replacingOccurrences(of: "\"", with: "\\\""))\""
+        if plain && !value.isEmpty { return value }
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
     }
 
     private static func duration(_ window: TimeWindow) -> String {

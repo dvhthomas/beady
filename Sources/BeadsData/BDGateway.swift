@@ -445,34 +445,70 @@ public struct BDGateway: Sendable {
 /// the interaction log) and an agent often writes a batch, so the handler runs once the folder
 /// has been quiet for `settle` seconds rather than once per file.
 public final class BDChangeWatcher: @unchecked Sendable {
-    /// The callback target, retained across the C boundary so a firing event can never reach a
-    /// half-deallocated watcher.
-    private final class Sink {
+    /// Callback state retained by the FSEventStream through its context callbacks and mutated
+    /// exclusively on `queue`, so `stop()` can never race with an in-flight event or leak.
+    private final class State: @unchecked Sendable {
+        let queue = DispatchQueue(label: "me.bitsby.beady.change-watch")
+        let settle: TimeInterval
         let onChange: @Sendable () -> Void
-        init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+        private let lock = NSLock()
+        private var pending: DispatchWorkItem?
+        private var stopped = false
+
+        init(settle: TimeInterval, onChange: @escaping @Sendable () -> Void) {
+            self.settle = settle
+            self.onChange = onChange
+        }
+
+        private var isStopped: Bool { lock.withLock { stopped } }
+
+        /// Runs the handler once the writes stop coming. Called on `queue`.
+        func schedule() {
+            lock.withLock {
+                guard !stopped else { return }
+                pending?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, !self.isStopped else { return }
+                    self.onChange()
+                }
+                pending = work
+                queue.asyncAfter(deadline: .now() + settle, execute: work)
+            }
+        }
+
+        func stop() {
+            lock.withLock {
+                stopped = true
+                pending?.cancel()
+                pending = nil
+            }
+        }
     }
 
-    private let queue = DispatchQueue(label: "me.bitsby.beady.change-watch")
-    private let settle: TimeInterval
-    private let sink: Unmanaged<Sink>
+    private let state: State
+    private let streamLock = NSLock()
     private var stream: FSEventStreamRef?
-    private var pending: DispatchWorkItem?
 
     public init(path: String, settle: TimeInterval = 0.4, onChange: @escaping @Sendable () -> Void) {
-        self.settle = settle
-        let watcherBox = Sink(onChange: onChange)
-        sink = Unmanaged.passRetained(watcherBox)
+        let state = State(settle: settle, onChange: onChange)
+        self.state = state
 
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
+            info: Unmanaged.passUnretained(state).toOpaque(),
+            retain: { ptr in
+                guard let ptr else { return nil }
+                return UnsafeRawPointer(Unmanaged<State>.fromOpaque(ptr).retain().toOpaque())
+            },
+            release: { ptr in
+                guard let ptr else { return }
+                Unmanaged<State>.fromOpaque(ptr).release()
+            },
             copyDescription: nil
         )
         let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
             guard let info else { return }
-            Unmanaged<BDChangeWatcher>.fromOpaque(info).takeUnretainedValue().schedule()
+            Unmanaged<State>.fromOpaque(info).takeUnretainedValue().schedule()
         }
         guard let stream = FSEventStreamCreate(
             kCFAllocatorDefault,
@@ -484,31 +520,21 @@ public final class BDChangeWatcher: @unchecked Sendable {
             FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
         ) else { return }
         self.stream = stream
-        FSEventStreamSetDispatchQueue(stream, queue)
+        FSEventStreamSetDispatchQueue(stream, state.queue)
         FSEventStreamStart(stream)
     }
 
-    /// Runs the handler once the writes stop coming. Called on `queue`, which is where the
-    /// stream delivers events, so `pending` needs no further locking.
-    private func schedule() {
-        pending?.cancel()
-        let sink = sink
-        let work = DispatchWorkItem { sink.takeUnretainedValue().onChange() }
-        pending = work
-        queue.asyncAfter(deadline: .now() + settle, execute: work)
-    }
-
     public func stop() {
-        pending?.cancel()
-        pending = nil
-        guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        self.stream = nil
-        // On the delivery queue, so any event already in flight has finished with the sink.
-        let sink = sink
-        queue.async { sink.release() }
+        state.stop()
+        let activeStream: FSEventStreamRef? = streamLock.withLock {
+            let current = stream
+            stream = nil
+            return current
+        }
+        guard let activeStream else { return }
+        FSEventStreamStop(activeStream)
+        FSEventStreamInvalidate(activeStream)
+        FSEventStreamRelease(activeStream)
     }
 
     deinit { stop() }

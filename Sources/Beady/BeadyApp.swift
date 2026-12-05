@@ -11,6 +11,7 @@ struct BeadyApp: App {
     private let session = AppSession()
 
     init() {
+        #if DEBUG
         if SnapshotMode.verifiesKeys {
             SnapshotMode.verifyKeys()
         }
@@ -26,6 +27,7 @@ struct BeadyApp: App {
         if let directory = SnapshotMode.contrastDirectory {
             SnapshotMode.verifyContrast(to: directory)
         }
+        #endif
     }
 
     var body: some Scene {
@@ -87,7 +89,9 @@ struct RootView: View {
             .themed(session.themes)
             .onAppear {
                 session.themes.watchAccessibility()
+                #if DEBUG
                 if SnapshotMode.tracesPanes { SnapshotMode.tracePanes(ui: session.ui) }
+                #endif
                 AppDelegate.openFiles = { [weak session] urls in session?.importViews(from: urls) }
             }
             // Only a view can open a window; commands ask through the UI state.

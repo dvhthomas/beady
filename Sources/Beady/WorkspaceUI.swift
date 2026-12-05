@@ -74,8 +74,10 @@ final class WorkspaceUI {
         didSet { preferences?.set(showsGraphPane, forKey: Self.graphPaneKey) }
     }
     /// How tall the open section is; dragged, and kept.
-    var graphPaneHeight: Double {
-        didSet { preferences?.set(graphPaneHeight, forKey: Self.graphPaneHeightKey) }
+    var graphPaneHeight: Double
+
+    func saveGraphPaneHeight() {
+        preferences?.set(graphPaneHeight, forKey: Self.graphPaneHeightKey)
     }
     var showsNewBead = false
     var showsPalette = false
@@ -98,7 +100,7 @@ final class WorkspaceUI {
     func promptShareBeads(origin: String?) {
         showsSharingPopover = false
         showsWorkspaceSetup = false
-        shareURL = origin ?? ""
+        shareURL = origin.map(DoltRemote.strippedCredentials(from:)) ?? ""
         showsShareBeads = true
     }
 

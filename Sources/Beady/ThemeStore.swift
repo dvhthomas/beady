@@ -38,6 +38,7 @@ final class ThemeStore {
     private(set) var systemWantsHighContrast: Bool
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -50,6 +51,12 @@ final class ThemeStore {
         sidebarStyle = SidebarStyle(rawValue: defaults.string(forKey: "sidebarStyle") ?? "") ?? .themed
         systemWantsHighContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         applyToApp()
+    }
+
+    deinit {
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
     }
 
     /// The theme to draw with, given the setting, any preview, and what macOS is doing.
@@ -76,7 +83,8 @@ final class ThemeStore {
 
     /// Watches the system's Increase Contrast setting, so accessibility wins without a relaunch.
     func watchAccessibility() {
-        NotificationCenter.default.addObserver(
+        guard accessibilityObserver == nil else { return }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: NSWorkspace.shared,
             queue: .main
