@@ -34,26 +34,42 @@ public struct DependencyGraph: Sendable {
     public let edges: [Edge]
     /// Groups of beads connected by dependencies, largest first.
     public let components: [[IssueID]]
+    /// Beads drawn for chain context that are not themselves in the `limitedTo` scope.
+    public let outsideScope: Set<IssueID>
 
     private let blockers: [IssueID: Set<IssueID>]
     private let dependents: [IssueID: Set<IssueID>]
     private let layers: [IssueID: Int]
 
-    /// `limitedTo` scopes the graph to those beads: an edge is kept only when both of its ends
-    /// are in the set, so nothing outside ever appears — not even as a boundary stub. Nil means
-    /// the whole database.
+    /// `limitedTo` scopes the graph to chains connected to those beads: everything upstream or
+    /// downstream of a bead in `visible` stays in the picture, and `outsideScope` records the
+    /// drawn beads that lie outside `visible`. Nil means the whole database.
     public init(_ snapshot: IssueSnapshot, limitedTo visible: Set<IssueID>? = nil, includeFinished: Bool = true) {
-        var edges = Set<Edge>()
+        var candidates = Set<Edge>()
         for issue in snapshot.issues {
             for dependency in issue.dependencies where dependency.kind == .blocks {
                 let blocker = dependency.dependsOnID
                 guard blocker != issue.id, let blocking = snapshot.issue(blocker) else { continue }
-                if let visible, !(visible.contains(issue.id) && visible.contains(blocker)) { continue }
                 if !includeFinished, snapshot.isDone(issue) || snapshot.isDone(blocking) { continue }
-                edges.insert(Edge(from: blocker, to: issue.id))
+                candidates.insert(Edge(from: blocker, to: issue.id))
             }
         }
-        let sortedEdges = edges.sorted { ($0.from, $0.to) < ($1.from, $1.to) }
+
+        let kept: Set<Edge>
+        if let visible {
+            var allBlockers: [IssueID: Set<IssueID>] = [:]
+            var allDependents: [IssueID: Set<IssueID>] = [:]
+            for edge in candidates {
+                allBlockers[edge.to, default: []].insert(edge.from)
+                allDependents[edge.from, default: []].insert(edge.to)
+            }
+            let upReach = Self.reachable(from: visible, along: allBlockers)
+            let downReach = Self.reachable(from: visible, along: allDependents)
+            kept = candidates.filter { upReach.contains($0.to) || downReach.contains($0.from) }
+        } else {
+            kept = candidates
+        }
+        let sortedEdges = kept.sorted { ($0.from, $0.to) < ($1.from, $1.to) }
 
         var blockers: [IssueID: Set<IssueID>] = [:]
         var dependents: [IssueID: Set<IssueID>] = [:]
@@ -69,6 +85,7 @@ public struct DependencyGraph: Sendable {
         self.blockers = blockers
         self.dependents = dependents
         nodes = ids.compactMap(snapshot.issue).sorted { $0.id < $1.id }
+        outsideScope = visible.map { ids.subtracting($0) } ?? []
         layers = Self.layers(ids: ids, blockers: blockers, dependents: dependents)
         components = Self.components(ids: ids, blockers: blockers, dependents: dependents)
     }
@@ -103,23 +120,15 @@ public struct DependencyGraph: Sendable {
             }
         guard !incidentEdges.isEmpty else { return .unconnected }
 
-        func hasEdge(limitedTo scope: Set<IssueID>?, includeFinished: Bool) -> Bool {
-            incidentEdges.contains { edge in
-                if let scope, !(scope.contains(edge.from.id) && scope.contains(edge.to.id)) { return false }
-                if !includeFinished, snapshot.isDone(edge.from) || snapshot.isDone(edge.to) { return false }
-                return true
-            }
-        }
-
-        if hasEdge(limitedTo: visible, includeFinished: includeFinished) {
-            let drawn = DependencyGraph(snapshot, limitedTo: visible, includeFinished: includeFinished)
+        let drawn = DependencyGraph(snapshot, limitedTo: visible, includeFinished: includeFinished)
+        if drawn.contains(id) {
             return .drawn(before: drawn.upstream(of: id).count, after: drawn.downstream(of: id).count)
         }
         // Which switch brings it back. Finished work is tried first: it keeps to this view.
-        if !includeFinished, hasEdge(limitedTo: visible, includeFinished: true) {
+        if !includeFinished, DependencyGraph(snapshot, limitedTo: visible, includeFinished: true).contains(id) {
             return .hidden(byView: false, byFinished: true)
         }
-        if visible != nil, hasEdge(limitedTo: nil, includeFinished: includeFinished) {
+        if visible != nil, DependencyGraph(snapshot, limitedTo: nil, includeFinished: includeFinished).contains(id) {
             return .hidden(byView: true, byFinished: false)
         }
         return .hidden(byView: true, byFinished: true)
@@ -214,6 +223,17 @@ public struct DependencyGraph: Sendable {
         while let next = queue.popLast() {
             guard next != start, seen.insert(next).inserted else { continue }
             queue.append(contentsOf: neighbours[next] ?? [])
+        }
+        return seen
+    }
+
+    private static func reachable(from seeds: Set<IssueID>, along neighbours: [IssueID: Set<IssueID>]) -> Set<IssueID> {
+        var seen = seeds
+        var queue = Array(seeds)
+        while let current = queue.popLast() {
+            for next in neighbours[current] ?? [] where seen.insert(next).inserted {
+                queue.append(next)
+            }
         }
         return seen
     }

@@ -57,4 +57,20 @@ struct BlockedTests {
         #expect(BlockedReason.of("declared", in: snapshot)?.summary == "Marked blocked")
         #expect(BlockedReason.of("elsewhere", in: snapshot)?.summary == "Waiting on payments:refunds")
     }
+
+    @Test("a child of a dependency-blocked parent names the blocked parent")
+    func blockedParent() {
+        let tree = IssueSnapshot(issues: [
+            makeIssue("root"),
+            makeIssue("parent", type: "epic", blockedBy: ["root"]),
+            makeIssue("child", parent: "parent"),
+            makeIssue("declared-parent", status: "blocked", type: "epic"),
+            makeIssue("declared-child", parent: "declared-parent"),
+        ])
+        let reason = try! #require(BlockedReason.of("child", in: tree))
+        #expect(reason.kind == .waitingOnBeads)
+        #expect(reason.blockers.map(\.id) == ["parent"])
+        #expect(reason.summary == "Waiting on parent")
+        #expect(BlockedReason.of("declared-child", in: tree) == nil)
+    }
 }

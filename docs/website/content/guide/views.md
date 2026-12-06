@@ -9,7 +9,8 @@ description: The sidebar's built-in views, filtering with chips, and saving and 
 
 Every entry in the sidebar is a **view**: a saved filter with a saved layout, grouping,
 ordering and set of columns. Each shows how many beads it holds. Switching views never
-carries filters along, because each view keeps its own.
+carries filters along, because each view keeps its own; if a bead is selected, switching keeps
+it when it belongs to the new view and clears the selection otherwise ({{< k "⌘[" >}} steps back).
 
 | View | What it shows |
 |---|---|

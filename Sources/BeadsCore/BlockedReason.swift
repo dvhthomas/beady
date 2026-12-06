@@ -50,18 +50,20 @@ public struct BlockedReason: Equatable, Sendable {
             String($0.rawValue.dropFirst("external:".count))
         }
         let declared = issue.status == "blocked"
-        guard !blockers.isEmpty || !external.isEmpty || declared else { return nil }
+        let ancestor = blockers.isEmpty && external.isEmpty ? snapshot.blockedAncestor(of: issue) : nil
+        guard !blockers.isEmpty || !external.isEmpty || ancestor != nil || declared else { return nil }
 
-        let kind: Kind = if !blockers.isEmpty {
+        let kind: Kind = if !blockers.isEmpty || ancestor != nil {
             .waitingOnBeads
         } else if !external.isEmpty {
             .waitingOnAnotherProject
         } else {
             .declared
         }
+        let resolvedBlockers = !blockers.isEmpty ? blockers : (ancestor.map { [$0] } ?? [])
         return BlockedReason(
             kind: kind,
-            blockers: blockers.sorted { $0.id < $1.id },
+            blockers: resolvedBlockers.sorted { $0.id < $1.id },
             externalCapabilities: external.sorted(),
             isDeclared: declared
         )

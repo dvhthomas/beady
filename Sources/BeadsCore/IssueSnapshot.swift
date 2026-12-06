@@ -173,11 +173,23 @@ public struct IssueSnapshot: Sendable {
             .map(\.dependsOnID)
     }
 
+    private func hasDependencyBlocker(_ issue: Issue) -> Bool {
+        !isDone(issue) && (!openBlockers(of: issue).isEmpty || !externalBlockers(of: issue).isEmpty)
+    }
+
+    /// The nearest unfinished ancestor blocked by an open or external `blocks` dependency.
+    /// bd propagates dependency blocking down the parent-child tree.
+    public func blockedAncestor(of issue: Issue) -> Issue? {
+        guard !isDone(issue) else { return nil }
+        return ancestors(of: issue).first(where: hasDependencyBlocker)
+    }
+
     public func isBlocked(_ issue: Issue) -> Bool {
         guard !isDone(issue) else { return false }
         return issue.status == "blocked"
             || !openBlockers(of: issue).isEmpty
             || !externalBlockers(of: issue).isEmpty
+            || blockedAncestor(of: issue) != nil
     }
 
     /// The same snapshot with one bead replaced. Indexes are rebuilt, so blocked flags and

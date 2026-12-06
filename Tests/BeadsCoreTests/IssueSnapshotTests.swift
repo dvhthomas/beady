@@ -153,4 +153,49 @@ struct IssueSnapshotTests {
         #expect(updated.isReady(updated.issue("epic.2.1")!, now: t0))
         #expect(updated.progress(of: "epic") == Completion(closed: 2, total: 3))
     }
+
+    @Test("dependency-blocked parents block their descendants, while declared-blocked and closed parents do not")
+    func parentBlockingParity() {
+        let tree = IssueSnapshot(issues: [
+            makeIssue("blocker"),
+            makeIssue("dep-parent", type: "epic", blockedBy: ["blocker"]),
+            makeIssue("dep-child", parent: "dep-parent"),
+            makeIssue("dep-grandchild", parent: "dep-child"),
+            makeIssue("ext-parent", type: "epic", blockedBy: ["external:other:cap"]),
+            makeIssue("ext-child", parent: "ext-parent"),
+            makeIssue("declared-parent", status: "blocked", type: "epic"),
+            makeIssue("declared-child", parent: "declared-parent"),
+            makeIssue("closed-parent", status: "closed", type: "epic", blockedBy: ["blocker"], closed: t0),
+            makeIssue("closed-child", parent: "closed-parent"),
+        ])
+
+        for id: IssueID in ["dep-parent", "dep-child", "dep-grandchild", "ext-parent", "ext-child"] {
+            let issue = tree.issue(id)!
+            #expect(tree.isBlocked(issue), "\(id) should be blocked")
+            #expect(!tree.isReady(issue, now: t0), "\(id) should not be ready")
+        }
+        #expect(tree.blockedAncestor(of: tree.issue("dep-child")!)?.id == "dep-parent")
+        #expect(tree.blockedAncestor(of: tree.issue("dep-grandchild")!)?.id == "dep-parent")
+        #expect(tree.blockedAncestor(of: tree.issue("ext-child")!)?.id == "ext-parent")
+
+        // A parent whose status is merely "blocked" without a blocks dependency does not block children.
+        #expect(tree.isBlocked(tree.issue("declared-parent")!))
+        #expect(!tree.isBlocked(tree.issue("declared-child")!))
+        #expect(tree.isReady(tree.issue("declared-child")!, now: t0))
+
+        // A closed parent does not block children even if it still carries an open blocker edge.
+        #expect(!tree.isBlocked(tree.issue("closed-parent")!))
+        #expect(!tree.isBlocked(tree.issue("closed-child")!))
+        #expect(tree.isReady(tree.issue("closed-child")!, now: t0))
+    }
+
+    @Test("blockedAncestor handles parent cycles safely")
+    func blockedAncestorCycle() {
+        let cyclic = IssueSnapshot(issues: [
+            makeIssue("a", parent: "b"),
+            makeIssue("b", parent: "a"),
+        ])
+        #expect(cyclic.blockedAncestor(of: cyclic.issue("a")!) == nil)
+        #expect(!cyclic.isBlocked(cyclic.issue("a")!))
+    }
 }

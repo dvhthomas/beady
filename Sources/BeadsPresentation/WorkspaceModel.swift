@@ -42,9 +42,18 @@ public final class WorkspaceModel {
     /// The view picked in the sidebar.
     public var viewID: IssueView.ID = .frontier {
         didSet {
-            recordPlace(view: oldValue, selection: selection)
             // Asking for a board that can't split is a decision about one view, now.
             explicitBoardView = nil
+            let previousSelection = selection
+            if !isTravelling, let current = selection, snapshot != nil,
+               !visibleIssues.contains(where: { $0.id == current }) {
+                // Drop a selection that doesn't belong to the new view, without recording an
+                // intermediate (newView, oldSelection) history step.
+                isTravelling = true
+                selection = nil
+                isTravelling = false
+            }
+            recordPlace(view: oldValue, selection: previousSelection)
         }
     }
 

@@ -32,7 +32,9 @@ left, and what waits on it is further right.
   that's the bead the bold and tinted chains are read from.
 - Selecting a bead in the main window moves the graph too, and **Show in Main Window** goes
   the other way.
-- **This view only** limits the graph to the beads in the current view.
+- **This view only** limits the graph to chains connected to the beads in the current view;
+  out-of-view blockers or dependents along those chains stay visible with a dashed outline.
+  Untick it to see the whole database.
 - Finished beads are drawn struck through. Untick **Finished work** to hide them.
 - {{< k "⌘+" >}} and {{< k "⌘−" >}} zoom.
 

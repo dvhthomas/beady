@@ -85,13 +85,26 @@ struct DependencyGraphTests {
         #expect(graph.layout().count == 2, "and still lays both out")
     }
 
-    @Test("limited to a set of beads, only edges with both ends inside survive")
+    @Test("limited to a set of beads, connected upstream and downstream chains stay visible and outside neighbors are marked")
     func limited() {
-        let graph = DependencyGraph(snapshot, limitedTo: ["a", "b", "c"])
-        #expect(Set(graph.nodes.map(\.id)) == ["a", "b", "c"])
-        #expect(graph.edges.count == 2)
-        #expect(!graph.nodes.contains { $0.id == "d" }, "a → d has one end outside, so d is gone entirely")
-        #expect(!graph.nodes.contains { $0.id == "x" })
+        // Stuck-like scope: b and c are blocked, a is their ready upstream blocker.
+        let stuck = DependencyGraph(snapshot, limitedTo: ["b", "c"])
+        #expect(Set(stuck.nodes.map(\.id)) == ["a", "b", "c"])
+        #expect(stuck.edges.count == 2)
+        #expect(stuck.outsideScope == ["a"])
+        #expect(!stuck.nodes.contains { $0.id == "d" }, "sibling branch a → d is not connected to b or c")
+        #expect(!stuck.nodes.contains { $0.id == "x" })
+
+        // Ready-like scope: a is ready, b/c/d wait on it downstream.
+        let ready = DependencyGraph(snapshot, limitedTo: ["a"])
+        #expect(Set(ready.nodes.map(\.id)) == ["a", "b", "c", "d"])
+        #expect(ready.edges.count == 3)
+        #expect(ready.outsideScope == ["b", "c", "d"])
+
+        // Single middle bead: draws its upstream and downstream chain (a → b → c), excluding sibling d.
+        let middle = DependencyGraph(snapshot, limitedTo: ["b"])
+        #expect(Set(middle.nodes.map(\.id)) == ["a", "b", "c"])
+        #expect(middle.outsideScope == ["a", "c"])
     }
 
     @Test("limited to nothing in particular, the graph is the whole database")
@@ -100,12 +113,14 @@ struct DependencyGraphTests {
         let whole = DependencyGraph(snapshot)
         #expect(scoped.edges == whole.edges)
         #expect(scoped.nodes.map(\.id) == whole.nodes.map(\.id))
+        #expect(whole.outsideScope.isEmpty)
     }
 
     @Test("the limit composes with leaving finished work out")
     func limitedWithoutFinished() {
         let graph = DependencyGraph(snapshot, limitedTo: ["a", "b", "x", "y"], includeFinished: false)
-        #expect(Set(graph.nodes.map(\.id)) == ["a", "b"], "x is done, so x → y goes too")
+        #expect(Set(graph.nodes.map(\.id)) == ["a", "b", "c", "d"], "x is done, so x → y goes too; c and d stay downstream of a and b")
+        #expect(graph.outsideScope == ["c", "d"])
     }
 
     @Test("direct downstream mirrors direct upstream")
@@ -229,15 +244,16 @@ struct DependencyStandingTests {
     func hidden() {
         // y's only blocker is finished.
         #expect(DependencyGraph.standing(of: "y", in: snapshot, includeFinished: false) == .hidden(byView: false, byFinished: true))
-        // The view shows b, but neither a nor c.
-        #expect(DependencyGraph.standing(of: "b", in: snapshot, limitedTo: ["b", "lonely"]) == .hidden(byView: true, byFinished: false))
-        // Both at once: the view shows y alone, and finished work is off.
-        #expect(DependencyGraph.standing(of: "y", in: snapshot, limitedTo: ["y"], includeFinished: false) == .hidden(byView: true, byFinished: true))
+        // The view shows only an unrelated bead, leaving b's chain out by view.
+        #expect(DependencyGraph.standing(of: "b", in: snapshot, limitedTo: ["lonely"]) == .hidden(byView: true, byFinished: false))
+        // Both at once: the view shows lonely alone, and finished work is off.
+        #expect(DependencyGraph.standing(of: "y", in: snapshot, limitedTo: ["lonely"], includeFinished: false) == .hidden(byView: true, byFinished: true))
     }
 
-    @Test("part of the chain showing is enough to be drawn, counted as drawn")
-    func partly() {
-        #expect(DependencyGraph.standing(of: "b", in: snapshot, limitedTo: ["a", "b"]) == .drawn(before: 1, after: 0))
+    @Test("a bead in the view keeps its full connected chain, including neighbors outside the view")
+    func connectedChain() {
+        #expect(DependencyGraph.standing(of: "b", in: snapshot, limitedTo: ["b", "c"]) == .drawn(before: 1, after: 1))
+        #expect(DependencyGraph.standing(of: "a", in: snapshot, limitedTo: ["a"]) == .drawn(before: 0, after: 3))
     }
 
     @Test("when either switch alone would reveal something, the gentler one is named: finished work, inside this view")
@@ -248,6 +264,6 @@ struct DependencyStandingTests {
             makeIssue("m", blockedBy: ["done"]),
             makeIssue("far", blockedBy: ["m"]),
         ])
-        #expect(DependencyGraph.standing(of: "m", in: snapshot, limitedTo: ["done", "m"], includeFinished: false) == .hidden(byView: false, byFinished: true))
+        #expect(DependencyGraph.standing(of: "m", in: snapshot, limitedTo: ["done"], includeFinished: false) == .hidden(byView: false, byFinished: true))
     }
 }
