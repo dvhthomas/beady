@@ -320,12 +320,14 @@ struct WorkspaceViewStateTests {
         #expect(model.groups.map(\.title) == ["P0", "P1", "P2"])
     }
 
-    @Test("selection survives switching views")
-    func selectionSurvives() async {
+    @Test("selection survives switching to a view that includes it, and clears otherwise")
+    func selectionSurvivesWhenVisible() async {
         let model = await loadedModel()
         model.selection = "todo"
-        model.viewID = .landed
+        model.viewID = .everything
         #expect(model.selectedIssue?.id == "todo")
+        model.viewID = .landed
+        #expect(model.selectedIssue == nil)
     }
 }
 
@@ -698,12 +700,14 @@ struct LockedBuiltInTests {
                 makeIssue("a"),
                 makeIssue("b", blockedBy: ["a"]),
                 makeIssue("c", blockedBy: ["b"]),
+                makeIssue("other", title: "Unrelated"),
             ])),
             .success(IssueSnapshot(issues: [
                 makeIssue("a"),
                 makeIssue("b", blockedBy: ["a"]),
                 makeIssue("c", blockedBy: ["b"]),
                 makeIssue("d", blockedBy: ["c"]),
+                makeIssue("other", title: "Unrelated"),
             ])),
         ])
         let model = WorkspaceModel(title: "demo", store: store, now: { t0 })
@@ -713,8 +717,13 @@ struct LockedBuiltInTests {
         #expect(model.dependencyStanding(of: "b", limitedToView: true, includeFinished: true) == .drawn(before: 1, after: 1))
         #expect(model.dependencyGraph(limitedToView: true, includeFinished: true).graph.edges.count == 2)
 
-        // Filtering to only "b" hides its dependencies by view.
+        // Filtering to "b" keeps b's connected chain (a -> b -> c) visible, marking neighbors outside the view.
         model.searchText = "Issue b"
+        #expect(model.dependencyStanding(of: "b", limitedToView: true, includeFinished: true) == .drawn(before: 1, after: 1))
+        #expect(model.dependencyGraph(limitedToView: true, includeFinished: true).graph.outsideScope == ["a", "c"])
+
+        // Filtering to an unrelated bead hides b's chain by view.
+        model.searchText = "Unrelated"
         #expect(model.dependencyStanding(of: "b", limitedToView: true, includeFinished: true) == .hidden(byView: true, byFinished: false))
         #expect(model.dependencyGraph(limitedToView: true, includeFinished: true).graph.nodes.isEmpty)
 

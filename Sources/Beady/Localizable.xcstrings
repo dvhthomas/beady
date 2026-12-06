@@ -136,6 +136,100 @@
         }
       }
     },
+    "%@ %@ (outside this view)\nClick to follow it, here and in the main window" : {
+      "comment" : "Tooltip on an out-of-view graph card in the dependency window",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (außerhalb dieser Ansicht)\nKlicken zum Folgen, hier und im Hauptfenster"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ %2$@ (outside this view)\nClick to follow it, here and in the main window"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (fuera de esta vista)\nHaz clic para seguirlo, aquí y en la ventana principal"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (hors de cette vue)\nCliquez pour le suivre, ici et dans la fenêtre principale"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (このビューの外)\nクリックすると、ここでもメインウインドウでもたどります"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (이 보기 밖)\n클릭하면 여기와 메인 윈도우에서 따라갑니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (fora desta visualização)\nClique para segui-lo, aqui e na janela principal"
+          }
+        }
+      }
+    },
+    "%@ %@ (outside this view)\nClick to select it" : {
+      "comment" : "Tooltip on an out-of-view graph card in the details pane",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (außerhalb dieser Ansicht)\nKlicken, um ihn auszuwählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ %2$@ (outside this view)\nClick to select it"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (fuera de esta vista)\nHaz clic para seleccionarlo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (hors de cette vue)\nCliquez pour le sélectionner"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (このビューの外)\nクリックで選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (이 보기 밖)\n클릭하면 선택됩니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ (fora desta visualização)\nClique para selecioná-lo"
+          }
+        }
+      }
+    },
     "%@ (%@)" : {
       "comment" : "A date, then how long ago it was",
       "localizations" : {
@@ -6666,6 +6760,46 @@
         }
       }
     },
+    "Nothing connected to this view waits on anything else. Turn off This View Only to see the whole database." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nichts, was mit dieser Ansicht verbunden ist, wartet auf etwas anderes. Schalte „Nur diese Ansicht“ aus, um die ganze Datenbank zu sehen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada conectado a esta vista espera a otra cosa. Desactiva «Solo esta vista» para ver toda la base de datos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rien de relié à cette vue n'attend quoi que ce soit. Désactivez « Cette vue seulement » pour voir toute la base de données."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このビューにつながるものには、ほかを待っているものはありません。「このビューのみ」をオフにすると、データベース全体が表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 보기와 연결된 비즈 중 다른 비즈를 기다리는 비즈가 없습니다. 전체 데이터베이스를 보려면 ‘이 보기만’을 끄세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada conectado a esta visualização espera por outra coisa. Desative “Somente esta visualização” para ver todo o banco de dados."
+          }
+        }
+      }
+    },
     "Nothing has to finish before %@, and nothing is waiting on it." : {
       "localizations" : {
         "de" : {
@@ -7146,6 +7280,46 @@
         }
       }
     },
+    "Only chains connected to this view; off for every dependency in the database" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Ketten, die mit dieser Ansicht verbunden sind; aus für jede Abhängigkeit in der Datenbank"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo las cadenas conectadas a esta vista; desactivado, cada dependencia de la base de datos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seulement les chaînes reliées à cette vue ; désactivé, chaque dépendance de la base de données"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このビューにつながる連鎖のみ。オフにするとデータベース内のすべての依存関係を表示します"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 보기와 연결된 체인만 표시합니다. 끄면 데이터베이스의 모든 의존성을 표시합니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somente as cadeias conectadas a esta visualização; desligado, cada dependência do banco de dados"
+          }
+        }
+      }
+    },
     "Only the beads this view shows; off for every dependency in the database" : {
       "localizations" : {
         "de" : {
@@ -7543,6 +7717,47 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ordenação"
+          }
+        }
+      }
+    },
+    "Outside view" : {
+      "comment" : "Tag on a dimmed ancestor row in Tree layout shown only for parent context because it does not match the current view's filters",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Außerhalb"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fuera de vista"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hors vue"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ビュー外"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보기 밖"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fora da vista"
           }
         }
       }

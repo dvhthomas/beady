@@ -50,15 +50,48 @@ struct HistoryNavigationTests {
         model.viewID = .inFlight
         model.selection = "b"
 
-        // One step at a time, as a browser does: first back to the bead you had selected in
-        // In Flight, then back to the view you were in before that.
+        // Switching to In Flight cleared "a" because it isn't in flight, so stepping back
+        // returns to In Flight before "b" was selected, then back to Ready with "a".
         model.goBack()
-        #expect(model.selection == "a")
+        #expect(model.selection == nil)
         #expect(model.viewID == .inFlight)
 
         model.goBack()
         #expect(model.selection == "a")
         #expect(model.viewID == .frontier)
+    }
+
+    @Test("switching views clears a selection outside the new view and keeps one inside it")
+    func viewSwitchRechecksSelection() async {
+        let model = await makeModel()
+        model.viewID = .frontier
+        model.selection = "a"
+
+        // Everything includes "a", so the selection stays.
+        model.viewID = .everything
+        #expect(model.selection == "a")
+
+        // In Flight does not include "a", so switching clears selection; one step back restores it.
+        model.viewID = .inFlight
+        #expect(model.selection == nil)
+
+        model.goBack()
+        #expect(model.viewID == .everything)
+        #expect(model.selection == "a")
+    }
+
+    @Test("following a link to a bead outside the current view keeps it selected")
+    func followingOutOfViewBeadStaysSelected() async {
+        let model = await makeModel()
+        model.viewID = .frontier
+        model.selection = "a"
+        model.selection = "b"
+        #expect(model.viewID == .frontier)
+        #expect(model.selection == "b")
+
+        model.goBack()
+        #expect(model.viewID == .frontier)
+        #expect(model.selection == "a")
     }
 
     @Test("going somewhere new after stepping back drops what was ahead")

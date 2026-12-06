@@ -49,7 +49,7 @@ struct DependencyGraphView: View {
                     Label("No Dependencies", systemImage: "point.3.connected.trianglepath.dotted")
                 } description: {
                     if ui.graphFollowsView {
-                        Text("Nothing this view shows waits on anything else. Turn off This View Only to see the whole database.")
+                        Text("Nothing connected to this view waits on anything else. Turn off This View Only to see the whole database.")
                     } else if ui.graphIncludesFinished {
                         Text("Nothing in this database waits on anything else.")
                     } else {
@@ -162,7 +162,7 @@ struct DependencyGraphView: View {
             Spacer()
             Toggle("This view only", isOn: binding(\.graphFollowsView))
                 .toggleStyle(.checkbox)
-                .help("Only the beads this view shows; off for every dependency in the database")
+                .help("Only chains connected to this view; off for every dependency in the database")
             Toggle("Finished work", isOn: binding(\.graphIncludesFinished))
                 .toggleStyle(.checkbox)
                 .help("Closed beads, drawn faded")
@@ -206,7 +206,7 @@ struct DependencyGraphView: View {
             legend
             Toggle("This view only", isOn: binding(\.graphFollowsView))
                 .toggleStyle(.checkbox)
-                .help("Only the beads this view shows; off for every dependency in the database")
+                .help("Only chains connected to this view; off for every dependency in the database")
             Toggle("Finished work", isOn: binding(\.graphIncludesFinished))
                 .toggleStyle(.checkbox)
                 .help("Closed beads, drawn faded")
@@ -285,7 +285,11 @@ struct DependencyGraphView: View {
                     ForEach(graph.nodes) { issue in
                         if let position = positions[issue.id] {
                             let origin = origin(of: position, zoom: zoom)
-                            node(issue, role: role(of: issue.id, focus: focus, upstream: upstream, downstream: downstream))
+                            node(
+                                issue,
+                                role: role(of: issue.id, focus: focus, upstream: upstream, downstream: downstream),
+                                isOutsideView: graph.outsideScope.contains(issue.id)
+                            )
                                 .frame(width: Self.cell.width * zoom, height: Self.cell.height * zoom)
                                 // Alignment guides, not .position(): they move the card's layout
                                 // frame, which is what scrollTo aims at. .position() only moved
@@ -322,10 +326,15 @@ struct DependencyGraphView: View {
         return .unrelated
     }
 
-    private func node(_ issue: Issue, role: Role) -> some View {
+    private func node(_ issue: Issue, role: Role, isOutsideView: Bool) -> some View {
         let category = model.snapshot?.category(of: issue) ?? .active
         let finished = category == .done
         let zoom = ui.graphZoom
+        let lineWidth: CGFloat = role == .focus ? 3 : (role == .upstream ? 2 : 1)
+        let strokeStyle = StrokeStyle(
+            lineWidth: lineWidth,
+            dash: isOutsideView ? [5 * zoom, 3 * zoom] : []
+        )
         return Button {
             // In the pane, the graph follows the selection, so following a bead means selecting it.
             // In the window too, a click selects — that records the step in Go Back — and the
@@ -360,7 +369,7 @@ struct DependencyGraphView: View {
             .background(background(for: role), in: RoundedRectangle(cornerRadius: 8 * zoom))
             .overlay(
                 RoundedRectangle(cornerRadius: 8 * zoom)
-                    .strokeBorder(border(for: role), lineWidth: role == .focus ? 3 : (role == .upstream ? 2 : 1))
+                    .strokeBorder(border(for: role), style: strokeStyle)
             )
             .overlay(alignment: .topLeading) {
                 if role == .focus { startTag(zoom: zoom) }
@@ -368,9 +377,7 @@ struct DependencyGraphView: View {
             .opacity(role == .unrelated ? 0.3 : (finished && role == .idle ? 0.6 : 1))
         }
         .buttonStyle(.plain)
-        .help(embedded
-            ? String(localized: "\(issue.id.rawValue) \(issue.title)\nClick to select it", comment: "Tooltip on a graph card in the details pane")
-            : String(localized: "\(issue.id.rawValue) \(issue.title)\nClick to follow it, here and in the main window", comment: "Tooltip on a graph card in the dependency window"))
+        .help(nodeTooltip(for: issue, isOutsideView: isOutsideView))
         .contextMenu {
             if embedded {
                 Button("Open in Graph Window") { ui.openGraph(focusing: issue.id) }
@@ -378,6 +385,19 @@ struct DependencyGraphView: View {
                 Button("Follow This Bead") { ui.graphFocus = issue.id }
                 Button("Show in Main Window") { model.selection = issue.id }
             }
+        }
+    }
+
+    private func nodeTooltip(for issue: Issue, isOutsideView: Bool) -> String {
+        switch (embedded, isOutsideView) {
+        case (true, false):
+            String(localized: "\(issue.id.rawValue) \(issue.title)\nClick to select it", comment: "Tooltip on a graph card in the details pane")
+        case (true, true):
+            String(localized: "\(issue.id.rawValue) \(issue.title) (outside this view)\nClick to select it", comment: "Tooltip on an out-of-view graph card in the details pane")
+        case (false, false):
+            String(localized: "\(issue.id.rawValue) \(issue.title)\nClick to follow it, here and in the main window", comment: "Tooltip on a graph card in the dependency window")
+        case (false, true):
+            String(localized: "\(issue.id.rawValue) \(issue.title) (outside this view)\nClick to follow it, here and in the main window", comment: "Tooltip on an out-of-view graph card in the dependency window")
         }
     }
 

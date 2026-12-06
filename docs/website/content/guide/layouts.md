@@ -48,8 +48,8 @@ Right-click to expand or collapse everything.
 
 {{< shot name="tree" crop="600" alt="The tree layout focused on the Offline maps epic with its six children beneath it." caption="Focused on one epic. The focus is the chip at the top left; its ✕ lets go." >}}
 
-When a filter matches a child but not its parent, the ancestors stay visible, dimmed, so
-nothing looks orphaned.
+When a filter matches a child but not its parent, the ancestors stay visible—dimmed, italicised,
+and tagged **Outside view**—so nothing looks orphaned.
 
 ### Focus
 
