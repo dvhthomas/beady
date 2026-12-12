@@ -44,28 +44,6 @@ public struct BlockedReason: Equatable, Sendable {
     /// Nil when the bead isn't waiting for anything — which includes a bead whose blockers have
     /// all been closed.
     public static func of(_ id: IssueID, in snapshot: IssueSnapshot) -> BlockedReason? {
-        guard let issue = snapshot.issue(id), !snapshot.isDone(issue) else { return nil }
-        let blockers = snapshot.openBlockers(of: issue)
-        let external = snapshot.externalBlockers(of: issue).map {
-            String($0.rawValue.dropFirst("external:".count))
-        }
-        let declared = issue.status == "blocked"
-        let ancestor = blockers.isEmpty && external.isEmpty ? snapshot.blockedAncestor(of: issue) : nil
-        guard !blockers.isEmpty || !external.isEmpty || ancestor != nil || declared else { return nil }
-
-        let kind: Kind = if !blockers.isEmpty || ancestor != nil {
-            .waitingOnBeads
-        } else if !external.isEmpty {
-            .waitingOnAnotherProject
-        } else {
-            .declared
-        }
-        let resolvedBlockers = !blockers.isEmpty ? blockers : (ancestor.map { [$0] } ?? [])
-        return BlockedReason(
-            kind: kind,
-            blockers: resolvedBlockers.sorted { $0.id < $1.id },
-            externalCapabilities: external.sorted(),
-            isDeclared: declared
-        )
+        snapshot.blockedReason(for: id)
     }
 }

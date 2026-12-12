@@ -184,6 +184,8 @@ extension Theme {
     var text: Color { Color(colors.text) }
     var secondaryText: Color { Color(colors.secondaryText) }
     var accent: Color { Color(colors.accent) }
+    /// Contrasting foreground (black or white, >= 4.5:1 WCAG) for content drawn on `accent`.
+    var onAccent: Color { Color(RGB.legibleForeground(on: colors.accent)) }
     var selection: Color { Color(colors.selection) }
     var blocked: Color { Color(colors.blocked) }
     var pinned: Color { Color(colors.pinned) }

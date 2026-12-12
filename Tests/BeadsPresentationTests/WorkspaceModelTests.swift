@@ -765,3 +765,52 @@ struct DisplayTextTests {
         #expect(DisplayText.lifecycle(.wip) == "In Flight")
     }
 }
+
+@MainActor
+@Suite("Empty states")
+struct WorkspaceModelEmptyStateTests {
+    @Test("before load completes, emptyState is nil")
+    func beforeLoad() {
+        let model = WorkspaceModel(title: "demo", store: StubStore([] as [BeadsCore.Issue]))
+        #expect(model.emptyState == nil)
+    }
+
+    @Test("an empty database reports emptyDatabase in list, tree, and board layouts even with search text")
+    func emptyDatabaseAcrossLayouts() async {
+        let model = WorkspaceModel(title: "demo", store: StubStore([] as [BeadsCore.Issue]))
+        await model.load()
+        for layout in WorkspaceModel.Layout.allCases {
+            model.chooseLayout(layout)
+            model.searchText = ""
+            #expect(model.emptyState == .emptyDatabase)
+            model.searchText = "something"
+            #expect(model.emptyState == .emptyDatabase)
+        }
+    }
+
+    @Test("non-empty database distinguishes matching items, filteredEmpty, emptyView, and board rails")
+    func populatedDatabaseStates() async {
+        let openIssue = makeIssue("a", status: "open")
+        let model = WorkspaceModel(title: "demo", store: StubStore([openIssue]))
+        await model.load()
+
+        model.viewID = .everything
+        model.chooseLayout(.list)
+        #expect(model.emptyState == nil)
+
+        model.searchText = "no-such-bead"
+        #expect(model.emptyState == .filteredEmpty)
+
+        model.searchText = ""
+        model.toggleFilterValue("bug", in: .type)
+        #expect(model.emptyState == .filteredEmpty)
+
+        model.clearFilters()
+        model.viewID = .landed
+        model.chooseLayout(.list)
+        #expect(model.emptyState == .emptyView)
+
+        model.chooseLayout(.board)
+        #expect(model.emptyState == nil)
+    }
+}

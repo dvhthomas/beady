@@ -3,6 +3,7 @@ import BeadsCore
 import BeadsPresentation
 import Foundation
 import Observation
+import SwiftUI
 
 /// View state that both the window and the menu bar need to reach: which panels are open, and
 /// the saved column layout. The model owns the data; this owns what's on screen around it.
@@ -85,6 +86,8 @@ final class WorkspaceUI {
     var showsThemes = false
     /// The Reset Configuration sheet, from ⌘P or Settings.
     var showsResetConfiguration = false
+    /// True while `bd init` or `bd bootstrap` is running in `RootView`'s overlay.
+    var isSettingUpDatabase = false
     /// Sharing (plan 0006): the toolbar's popover and the two sheets behind it.
     var showsSharingPopover = false
     var showsShareBeads = false
@@ -166,6 +169,19 @@ final class WorkspaceUI {
         if let id { graphFocus = id }
         graphWindowRequests += 1
     }
+
+    /// The Activity window's filter and search state, kept here so views stay free of `@State`
+    /// macros and zero extra `UserDefaults` keys are written.
+    var activityView: AppLogView = .all
+    var activityShowsAllWorkspaces = false
+    var activitySearchText = ""
+    /// Bumped to ask the root view to open the Activity window; only a view can do that.
+    private(set) var activityWindowRequests = 0
+
+    func openActivity(view: AppLogView? = nil) {
+        if let view { activityView = view }
+        activityWindowRequests += 1
+    }
     var paletteHighlight = 0
 
     @ObservationIgnored let columns = ColumnLayout()
@@ -173,7 +189,7 @@ final class WorkspaceUI {
     /// True while anything modal is up, so background key handling stands down.
     var isSheetOpen: Bool {
         showsPalette || showsThemes || showsNewBead || showsShortcuts || showsSaveAsNewView || renamingView != nil || changingIconOf != nil || showsResetConfiguration
-            || showsShareBeads || showsWorkspaceSetup
+            || showsShareBeads || showsWorkspaceSetup || isSettingUpDatabase
     }
 
     /// Opens the palette empty, wherever it was left last time.
@@ -181,6 +197,57 @@ final class WorkspaceUI {
         paletteQuery = ""
         paletteHighlight = 0
         showsPalette = true
+    }
+
+    var viewTransition = ViewSwitchTransition()
+    @ObservationIgnored private var viewSwitchTask: Task<Void, Never>?
+
+    /// Switches the active view with immediate sidebar feedback while softening the center pane
+    /// until the new view is committed and laid out.
+    func switchView(to target: IssueView.ID, in model: WorkspaceModel) {
+        let started = viewTransition.begin(to: target, current: model.viewID)
+        guard started else {
+            if viewTransition.phase == .idle {
+                viewSwitchTask?.cancel()
+                viewSwitchTask = nil
+            }
+            return
+        }
+        viewSwitchTask?.cancel()
+        let generation = viewTransition.generation
+        viewSwitchTask = Task { @MainActor [weak self, weak model] in
+            // Let frame 0 paint the instant sidebar highlight and begin the blur-out, while also
+            // coalescing rapid clicks before committing heavy table/board diffs.
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, let self else { return }
+            guard let model else {
+                self.viewTransition.cancel()
+                return
+            }
+            guard self.viewTransition.markCommitted(generation: generation) else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                model.viewID = target
+            }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(35))
+            guard !Task.isCancelled else { return }
+            self.viewTransition.finish(generation: generation)
+        }
+    }
+
+    func syncCommittedView(_ id: IssueView.ID) {
+        if viewTransition.syncExternal(committed: id) {
+            viewSwitchTask?.cancel()
+            viewSwitchTask = nil
+        }
+    }
+
+    func cancelViewSwitch() {
+        viewSwitchTask?.cancel()
+        viewSwitchTask = nil
+        viewTransition.cancel()
     }
 
     func focusSearch() {

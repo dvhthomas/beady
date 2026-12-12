@@ -45,8 +45,8 @@ public final class WorkspaceModel {
             // Asking for a board that can't split is a decision about one view, now.
             explicitBoardView = nil
             let previousSelection = selection
-            if !isTravelling, let current = selection, snapshot != nil,
-               !visibleIssues.contains(where: { $0.id == current }) {
+            if !isTravelling, let current = selection, let snapshot,
+               !(snapshot.issue(current).map { filter.matches($0, in: snapshot, now: now()) } ?? false) {
                 // Drop a selection that doesn't belong to the new view, without recording an
                 // intermediate (newView, oldSelection) history step.
                 isTravelling = true
@@ -161,6 +161,7 @@ public final class WorkspaceModel {
     /// Whether this open has had its chance to turn the journal on; it gets one.
     @ObservationIgnored private var journalDecided = false
     @ObservationIgnored private let journalPolicy: JournalPolicy
+    @ObservationIgnored private let onLogEvent: ((AppLogEvent) -> Void)?
     public init(
         title: String,
         store: any BeadsStore,
@@ -178,11 +179,13 @@ public final class WorkspaceModel {
         /// How often this workspace was left syncing by itself, and where to note a new choice.
         syncCadence: SyncCadence = .manual,
         noteSyncCadence: ((SyncCadence) -> Void)? = nil,
-        liveSaveDelay: Duration = .zero
+        liveSaveDelay: Duration = .zero,
+        onLogEvent: ((AppLogEvent) -> Void)? = nil
     ) {
         self.autoSync = AutoSync(cadence: syncCadence)
         self.noteSyncCadence = noteSyncCadence
         self.liveSaveDelay = liveSaveDelay
+        self.onLogEvent = onLogEvent
         self.title = title
         self.store = store
         self.allowsWriting = allowsWriting
@@ -645,6 +648,25 @@ public final class WorkspaceModel {
         public let groupings: [IssueGrouping]
     }
 
+    /// Why the main pane has nothing to show once the workspace has loaded.
+    public enum EmptyState: Equatable, Sendable {
+        /// The database has zero beads; offer to create the first one regardless of layout.
+        case emptyDatabase
+        /// The database has beads, but active filters or search hide them all.
+        case filteredEmpty
+        /// The database has beads, and this view simply has none with no extra filters.
+        case emptyView
+    }
+
+    /// What empty state to show in the main pane, or nil when items (or empty board columns)
+    /// should render.
+    public var emptyState: EmptyState? {
+        guard loadState == .loaded, let snapshot else { return nil }
+        if snapshot.issues.isEmpty { return .emptyDatabase }
+        guard visibleIssues.isEmpty, presentedLayout != .board else { return nil }
+        return (hasClearableFilters || !searchText.isEmpty) ? .filteredEmpty : .emptyView
+    }
+
     public var tree: [IssueTreeNode] {
         guard let snapshot else { return [] }
         let key = visibleKey
@@ -968,8 +990,20 @@ public final class WorkspaceModel {
         do {
             try await store.syncBackup()
             await refreshBackupStatus()
+            log(
+                .backup,
+                outcome: .succeeded,
+                summary: String(localized: "Backed up \(title)", bundle: .module, comment: "Activity log entry; the workspace name"),
+                detail: backup.destination
+            )
             return nil
         } catch {
+            log(
+                .backup,
+                outcome: .failed,
+                summary: String(localized: "Back up \(title)", bundle: .module, comment: "Activity log entry for a backup that failed; the workspace name"),
+                detail: error.localizedDescription
+            )
             return error.localizedDescription
         }
     }
@@ -983,8 +1017,20 @@ public final class WorkspaceModel {
         do {
             try await store.configureBackup(folder: folder)
             await refreshBackupStatus()
+            log(
+                .backup,
+                outcome: .succeeded,
+                summary: String(localized: "Backed up \(title)", bundle: .module, comment: "Activity log entry; the workspace name"),
+                detail: folder
+            )
             return nil
         } catch {
+            log(
+                .backup,
+                outcome: .failed,
+                summary: String(localized: "Back up \(title)", bundle: .module, comment: "Activity log entry for a backup that failed; the workspace name"),
+                detail: error.localizedDescription
+            )
             return error.localizedDescription
         }
     }
@@ -1124,20 +1170,44 @@ public final class WorkspaceModel {
 
         // The Changes menu lists what a person did and what they need to know: a quiet tick is
         // neither, and a stop is not a failure.
+        let remoteURL = sharing?.remote?.url
         let failedSummary = String(localized: "Sync with \(remote)", bundle: .module, comment: "Changes menu entry for a sync that failed; the remote's name")
         switch outcome {
         case .synced:
+            let syncedSummary = String(localized: "Synced with \(remote)", bundle: .module, comment: "Changes menu entry; the remote's name")
             if !automatic {
-                record(summary: String(localized: "Synced with \(remote)", bundle: .module, comment: "Changes menu entry; the remote's name"))
+                record(summary: syncedSummary)
             }
+            log(.sync, outcome: .succeeded, summary: syncedSummary, remoteName: remote, remoteURL: remoteURL, isAutomatic: automatic)
         case .conflict:
-            record(summary: String(localized: "Sync with \(remote) stopped on a conflict", bundle: .module, comment: "Changes menu entry; the remote's name"), error: SharingFailure(message: String(localized: "Nothing was sent and nothing here was lost.", bundle: .module)))
-        case .busy, .stuck, .unrelated, .failed:
+            let conflictSummary = String(localized: "Sync with \(remote) stopped on a conflict", bundle: .module, comment: "Changes menu entry; the remote's name")
+            let detail = String(localized: "Nothing was sent and nothing here was lost.", bundle: .module)
+            record(summary: conflictSummary, error: SharingFailure(message: detail))
+            log(.sync, outcome: .failed, summary: conflictSummary, detail: detail, remoteName: remote, remoteURL: remoteURL, isAutomatic: automatic)
+        case .busy:
             if shown {
                 record(summary: failedSummary, error: thrown ?? SharingFailure(message: outcome.notice ?? ""))
             }
-        case .noRemote, .localOnly, .stopped:
+            if !automatic {
+                log(.sync, outcome: .failed, summary: failedSummary, detail: outcome.notice, remoteName: remote, remoteURL: remoteURL, isAutomatic: false)
+            }
+        case .stuck, .unrelated, .failed:
+            let detail = thrown?.localizedDescription ?? outcome.notice
+            if shown {
+                record(summary: failedSummary, error: thrown ?? SharingFailure(message: outcome.notice ?? ""))
+            }
+            log(.sync, outcome: .failed, summary: failedSummary, detail: detail, remoteName: remote, remoteURL: remoteURL, isAutomatic: automatic)
+        case .noRemote, .localOnly:
             break
+        case .stopped:
+            log(
+                .sync,
+                outcome: .stopped,
+                summary: String(localized: "Stopped sync with \(remote)", bundle: .module, comment: "Activity log entry; the remote's name"),
+                remoteName: remote,
+                remoteURL: remoteURL,
+                isAutomatic: automatic
+            )
         }
         sharingActivity = .idle
         await afterSharingAction()
@@ -1175,13 +1245,29 @@ public final class WorkspaceModel {
             for step in plan.steps { try await store.perform(step) }
             lastSync = nil
             record(summary: summary)
+            log(
+                .sharing,
+                outcome: .succeeded,
+                summary: summary,
+                remoteName: SharePlan.remoteName,
+                remoteURL: sharing?.remote?.url ?? plan.destination
+            )
             await afterSharingAction()
             return true
         } catch {
             let message = error.localizedDescription
             if SyncOutcome.isUnrelatedHistory(message) { lastSync = .unrelated(message) }
             sharingNotice = message
-            record(summary: String(localized: "Share beads with \(plan.destination)", bundle: .module, comment: "Changes menu entry for a share that failed; the remote's URL"), error: error)
+            let failSummary = String(localized: "Share beads with \(plan.destination)", bundle: .module, comment: "Changes menu entry for a share that failed; the remote's URL")
+            record(summary: failSummary, error: error)
+            log(
+                .sharing,
+                outcome: .failed,
+                summary: failSummary,
+                detail: message,
+                remoteName: SharePlan.remoteName,
+                remoteURL: sharing?.remote?.url ?? plan.destination
+            )
             // A remote that was added before the failure is real; show it.
             await afterSharingAction()
             return false
@@ -1197,12 +1283,16 @@ public final class WorkspaceModel {
         do {
             try await store.perform(.settleConflict(keeping: side))
             lastSync = nil
-            record(summary: side == .mine
+            let settledSummary = side == .mine
                 ? String(localized: "Settled the conflict with \(remote.name), keeping this Mac's beads", bundle: .module, comment: "Changes menu entry; the remote's name")
-                : String(localized: "Settled the conflict with \(remote.name), taking its beads", bundle: .module, comment: "Changes menu entry; the remote's name"))
+                : String(localized: "Settled the conflict with \(remote.name), taking its beads", bundle: .module, comment: "Changes menu entry; the remote's name")
+            record(summary: settledSummary)
+            log(.sharing, outcome: .succeeded, summary: settledSummary, remoteName: remote.name, remoteURL: remote.url)
         } catch {
             sharingNotice = error.localizedDescription
-            record(summary: String(localized: "Settle the conflict with \(remote.name)", bundle: .module, comment: "Changes menu entry for a settlement that failed; the remote's name"), error: error)
+            let failSummary = String(localized: "Settle the conflict with \(remote.name)", bundle: .module, comment: "Changes menu entry for a settlement that failed; the remote's name")
+            record(summary: failSummary, error: error)
+            log(.sharing, outcome: .failed, summary: failSummary, detail: error.localizedDescription, remoteName: remote.name, remoteURL: remote.url)
             sharingActivity = .idle
             await afterSharingAction()
             return
@@ -1595,11 +1685,15 @@ public final class WorkspaceModel {
         do {
             try await store.writeJournalSettings(written)
         } catch {
-            record(summary: String(localized: "Turn on bd's change journal in \(title)", bundle: .module, comment: "Changes menu entry; the value is the workspace name"), error: error)
+            let failSummary = String(localized: "Turn on bd's change journal in \(title)", bundle: .module, comment: "Changes menu entry; the value is the workspace name")
+            record(summary: failSummary, error: error)
+            log(.workspace, outcome: .failed, summary: failSummary, detail: error.localizedDescription)
             return error.localizedDescription
         }
         journalPolicy.noteTurnedOn()
-        record(summary: String(localized: "Turned on bd's change journal in \(title)", bundle: .module, comment: "Changes menu entry; the value is the workspace name"), undo: .journalSettings(JournalRetention.settings(toUndo: written)))
+        let okSummary = String(localized: "Turned on bd's change journal in \(title)", bundle: .module, comment: "Changes menu entry; the value is the workspace name")
+        record(summary: okSummary, undo: .journalSettings(JournalRetention.settings(toUndo: written)))
+        log(.workspace, outcome: .succeeded, summary: okSummary)
         await followJournal()
         return nil
     }
@@ -1616,7 +1710,9 @@ public final class WorkspaceModel {
                 return error.localizedDescription
             }
             consumeUndo(of: entry)
-            record(summary: String(localized: "Turned bd's change journal off in \(title)", bundle: .module, comment: "Changes menu entry; the value is the workspace name"))
+            let offSummary = String(localized: "Turned bd's change journal off in \(title)", bundle: .module, comment: "Changes menu entry; the value is the workspace name")
+            record(summary: offSummary)
+            log(.workspace, outcome: .succeeded, summary: offSummary)
             await followJournal()
         }
         return nil
@@ -2076,6 +2172,36 @@ public final class WorkspaceModel {
 
     private func record(_ pending: PendingChange, issueID: IssueID?, error: Error?) {
         record(summary: pending.summary, issueID: issueID, error: error)
+        log(
+            .change,
+            outcome: error == nil ? .succeeded : .failed,
+            summary: pending.summary,
+            detail: error?.localizedDescription,
+            issueID: issueID
+        )
+    }
+
+    private func log(
+        _ kind: AppLogEntry.Kind,
+        outcome: AppLogEntry.Outcome,
+        summary: String,
+        detail: String? = nil,
+        issueID: IssueID? = nil,
+        remoteName: String? = nil,
+        remoteURL: String? = nil,
+        isAutomatic: Bool = false
+    ) {
+        onLogEvent?(AppLogEvent(
+            date: now(),
+            kind: kind,
+            outcome: outcome,
+            summary: summary,
+            detail: detail,
+            issueID: issueID,
+            remoteName: remoteName,
+            remoteURL: remoteURL,
+            isAutomatic: isAutomatic
+        ))
     }
 
     private func record(summary: String, issueID: IssueID? = nil, error: Error? = nil, undo: ChangeRecord.Undo? = nil) {

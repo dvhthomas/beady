@@ -960,6 +960,150 @@ enum SnapshotMode {
         session.ui.shareAudience = .onlyMe
         capture("29b-share-beads-only-me", ShareBeadsSheet(model: model, ui: session.ui, run: { _ in }))
         capture("30-workspace-setup", WorkspaceSetupSheet(model: model, ui: session.ui, run: { _ in }))
+
+        // Activity window (read-only app log with filter views, session boundaries, and remote link).
+        let now = Date()
+        let previousSessionID = UUID()
+        let workspacePath = session.ui.currentWorkspacePath ?? "/tmp/atlas"
+        let tempLogURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("beady-snapshot-activity-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: tempLogURL) }
+        let seededOld = AppActivityLog(
+            fileURL: tempLogURL,
+            sessionID: previousSessionID,
+            sessionStartedAt: now.addingTimeInterval(-7200)
+        )
+        seededOld.append(
+            AppLogEvent(
+                date: now.addingTimeInterval(-6900),
+                kind: .backup,
+                outcome: .succeeded,
+                summary: "Backed up atlas",
+                detail: "/Users/ada/Backups/beady"
+            ),
+            workspaceName: "atlas",
+            workspacePath: workspacePath
+        )
+        seededOld.append(
+            AppLogEvent(
+                date: now.addingTimeInterval(-6600),
+                kind: .sync,
+                outcome: .succeeded,
+                summary: "Synced with origin",
+                remoteName: "origin",
+                remoteURL: "git+https://github.com/org/atlas.git",
+                isAutomatic: true
+            ),
+            workspaceName: "atlas",
+            workspacePath: workspacePath
+        )
+        let seededCurrent = AppActivityLog(
+            fileURL: tempLogURL,
+            sessionID: UUID(),
+            sessionStartedAt: now.addingTimeInterval(-900)
+        )
+        try? FileManager.default.removeItem(at: tempLogURL)
+        let sampleIssueID = snapshot.issues.first?.id
+        seededCurrent.append(
+            AppLogEvent(
+                date: now.addingTimeInterval(-840),
+                kind: .sync,
+                outcome: .succeeded,
+                summary: "Synced with origin",
+                remoteName: "origin",
+                remoteURL: "git+https://github.com/org/atlas.git"
+            ),
+            workspaceName: "atlas",
+            workspacePath: workspacePath
+        )
+        if let sampleIssueID {
+            seededCurrent.append(
+                AppLogEvent(
+                    date: now.addingTimeInterval(-420),
+                    kind: .change,
+                    outcome: .succeeded,
+                    summary: "Move \(sampleIssueID.rawValue) to In Progress",
+                    issueID: sampleIssueID
+                ),
+                workspaceName: "atlas",
+                workspacePath: workspacePath
+            )
+        }
+        seededCurrent.append(
+            AppLogEvent(
+                date: now.addingTimeInterval(-60),
+                kind: .sync,
+                outcome: .failed,
+                summary: "Sync with origin",
+                detail: "The sync didn't go through. bd says: Could not resolve host: github.com",
+                remoteName: "origin",
+                remoteURL: "git+https://github.com/org/atlas.git",
+                isAutomatic: true
+            ),
+            workspaceName: "atlas",
+            workspacePath: workspacePath
+        )
+        let demoRemote = DoltRemote(name: "origin", url: "git+https://github.com/org/atlas.git")
+        session.ui.activityShowsAllWorkspaces = false
+        session.ui.activitySearchText = ""
+        session.ui.activityView = .all
+        session.themes.appearance = .dark
+        capture(
+            "31-activity-all",
+            ActivityView(log: seededCurrent, model: model, remote: demoRemote, ui: session.ui, onUndoJournal: { _ in })
+                .frame(width: 820, height: 560)
+        )
+        session.ui.activityView = .failedSyncs
+        session.themes.appearance = .light
+        capture(
+            "31b-activity-failed-syncs",
+            ActivityView(log: seededCurrent, model: model, remote: demoRemote, ui: session.ui, onUndoJournal: { _ in })
+                .frame(width: 820, height: 560)
+        )
+
+        // Empty database prompt + themed `+` toolbar CTA (dark and light), plus database-creation
+        // progress overlay with Cancel.
+        let emptyModel = WorkspaceModel(title: "tile-engine", store: EmptySnapshotStore())
+        Task { await emptyModel.load() }
+        pump(timeout: 10) { emptyModel.loadState == .loaded }
+        let emptyUI = WorkspaceUI()
+        let setupProgress = DatabaseSetupProgress(
+            kind: .creating,
+            folderName: "Tile Engine",
+            command: "cd '/Users/ada/code/Tile Engine' && bd init --non-interactive --skip-agents --skip-hooks --prefix=tile-engine"
+        )
+        for (appearance, suffix) in [(AppearancePreference.dark, "dark"), (.light, "light")] {
+            session.themes.appearance = appearance
+            let theme = session.themes.theme(for: appearance == .light ? .light : .dark)
+            renderWithToolbar(
+                WorkspaceView(model: emptyModel, ui: emptyUI, persistsPreferences: false)
+                    .themed(session.themes),
+                appearance: appearance == .light ? .light : .dark,
+                background: theme.colors.background,
+                to: directory.appendingPathComponent("32-empty-database-\(suffix).png")
+            )
+            renderWithToolbar(
+                WorkspaceView(model: emptyModel, ui: emptyUI, persistsPreferences: false)
+                    .overlay {
+                        DatabaseSetupOverlay(progress: setupProgress, onCancel: {})
+                    }
+                    .themed(session.themes),
+                appearance: appearance == .light ? .light : .dark,
+                background: theme.colors.background,
+                to: directory.appendingPathComponent("33-database-setup-overlay-\(suffix).png")
+            )
+            model.viewID = .frontier
+            model.selection = model.visibleIssues.first?.id
+            renderWithToolbar(
+                WorkspaceView(model: model, ui: session.ui, persistsPreferences: false)
+                    .themed(session.themes),
+                appearance: appearance == .light ? .light : .dark,
+                background: theme.colors.background,
+                to: directory.appendingPathComponent("34-toolbar-cta-\(suffix).png")
+            )
+        }
+        session.themes.appearance = .dark
+
         exit(0)
     }
 
@@ -1129,6 +1273,39 @@ enum SnapshotMode {
         window.close()
     }
 
+    /// Renders `view` inside a real `NSHostingController` + `NSWindow` so macOS populates the
+    /// unified toolbar and titlebar (showing the themed `+` CTA in context).
+    private static func renderWithToolbar<Content: View>(
+        _ view: Content,
+        appearance: Theme.Appearance,
+        background: RGB,
+        to url: URL
+    ) {
+        let size = CGSize(width: 1440, height: 880)
+        let controller = NSHostingController(rootView: view)
+        let window = NSWindow(
+            contentRect: CGRect(origin: CGPoint(x: -30_000, y: -30_000), size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.toolbarStyle = .unified
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+        window.backgroundColor = NSColor(srgbRed: background.red, green: background.green, blue: background.blue, alpha: 1)
+        window.contentViewController = controller
+        window.setContentSize(size)
+        pump(seconds: 1.0)
+        let targetView = window.contentView?.superview ?? controller.view
+        targetView.layoutSubtreeIfNeeded()
+        if let bitmap = bitmap(for: targetView) {
+            targetView.cacheDisplay(in: targetView.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
+        }
+        window.close()
+    }
+
     private static func pump(seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
@@ -1144,5 +1321,31 @@ enum SnapshotMode {
         FileHandle.standardError.write(Data("snapshot: \(message)\n".utf8))
         exit(1)
     }
+}
+
+/// Minimal read-only store returning zero issues so SnapshotMode can render a freshly created
+/// empty database without touching disk.
+private struct EmptySnapshotStore: BeadsStore {
+    func loadSnapshot() async throws -> IssueSnapshot { IssueSnapshot(issues: []) }
+    func changeToken() async -> String { "empty" }
+    func recentActivity(since: Date) async throws -> ActivityLog { .empty }
+    func versions(of id: IssueID, limit: Int) async throws -> [IssueVersion] { [] }
+    func backupStatus() async throws -> BackupStatus { .none }
+    func configureBackup(folder: String) async throws {}
+    func syncBackup() async throws {}
+    func journalStatus() async -> JournalStatus { .unsupported(nil) }
+    func journalRecords(after checkpoint: Int64) async throws -> JournalRead { .records([]) }
+    func writeJournalSettings(_ settings: [ConfigSetting]) async throws {}
+    func journalCommandPreview(_ settings: [ConfigSetting]) -> [String] { [] }
+    func sharingFacts() async throws -> SharingFacts { .none }
+    func workspaceSetup() async -> WorkspaceSetup { .unknown }
+    func gitOriginURL() async -> String? { nil }
+    func sync() async throws -> SyncOutcome { .synced }
+    func perform(_ step: SharingStep) async throws {}
+    func commandPreview(for step: SharingStep) -> String { "" }
+    func currentIssue(_ id: IssueID) async throws -> BeadsCore.Issue? { nil }
+    func issuesCreated(titled title: String, since: Date) async throws -> [BeadsCore.Issue] { [] }
+    func apply(_ change: IssueChange) async throws -> IssueID { IssueID("empty-1") }
+    func commandPreview(for change: IssueChange) -> [String] { [] }
 }
 #endif

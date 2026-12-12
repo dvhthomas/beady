@@ -135,6 +135,22 @@ struct DoltRemoteTests {
         #expect(DoltRemote(name: "origin", url: "git+ssh://git@github.com/org/repo.git").isGitHosted)
         #expect(!DoltRemote(name: "hub", url: "https://doltremoteapi.dolthub.com/org/beads").isGitHosted)
     }
+
+    @Test("webURL derives browsable URLs and omits local or unsupported remotes")
+    func webURL() {
+        #expect(DoltRemote(name: "origin", url: "https://github.com/org/repo").webURL == URL(string: "https://github.com/org/repo"))
+        #expect(DoltRemote(name: "origin", url: "http://gitea.local/org/repo.git").webURL == URL(string: "http://gitea.local/org/repo"))
+        #expect(DoltRemote(name: "origin", url: "git+https://github.com/org/repo.git").webURL == URL(string: "https://github.com/org/repo"))
+        #expect(DoltRemote(name: "origin", url: "git+https://x-access-token:ghp_secret@github.com/org/repo.git").webURL == URL(string: "https://github.com/org/repo"))
+        #expect(DoltRemote(name: "origin", url: "git+ssh://git@github.com/./org/repo.git").webURL == URL(string: "https://github.com/org/repo"))
+        #expect(DoltRemote(name: "origin", url: "ssh://git@gitlab.com/org/repo.git").webURL == URL(string: "https://gitlab.com/org/repo"))
+        #expect(DoltRemote(name: "origin", url: "ssh://git@host:2222/org/repo.git").webURL == nil)
+        #expect(DoltRemote(name: "origin", url: "git@github.com:org/repo.git").webURL == URL(string: "https://github.com/org/repo"))
+        #expect(DoltRemote(name: "hub", url: "dolthub://org/beads").webURL == URL(string: "https://www.dolthub.com/repositories/org/beads"))
+        #expect(DoltRemote(name: "hub", url: "https://doltremoteapi.dolthub.com/org/beads").webURL == URL(string: "https://www.dolthub.com/repositories/org/beads"))
+        #expect(DoltRemote(name: "origin", url: "git+file:///srv/git/repo.git").webURL == nil)
+        #expect(DoltRemote(name: "s3", url: "aws://[bucket]/path").webURL == nil)
+    }
 }
 
 @Suite("What bd bootstrap would do in a folder")

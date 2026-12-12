@@ -14,10 +14,10 @@ struct WorkspaceView: View {
     let ui: WorkspaceUI
     /// Appearance settings, for the ⌘T sheet; nil in offscreen snapshots.
     var themes: ThemeStore?
+    /// Locally persisted activity log; nil in offscreen snapshots.
+    var activityLog: AppActivityLog?
     /// Runs a command; the session decides what each one means.
     let run: (AppCommand) -> Void
-    /// Takes back a change listed under Changes that offers it; the session reports a failure.
-    let undo: (ChangeRecord) -> Void
     /// Off for offscreen snapshots, so they neither pick up nor overwrite the saved view.
     var persistsPreferences = true
     /// Imports .beadyview files dropped on the sidebar; the session does the work.
@@ -34,16 +34,16 @@ struct WorkspaceView: View {
         model: WorkspaceModel,
         ui: WorkspaceUI,
         themes: ThemeStore? = nil,
+        activityLog: AppActivityLog? = nil,
         run: @escaping (AppCommand) -> Void = { _ in },
-        undo: @escaping (ChangeRecord) -> Void = { _ in },
         persistsPreferences: Bool = true,
         importFiles: @escaping ([URL]) -> Void = { _ in }
     ) {
         self.model = model
         self.ui = ui
         self.themes = themes
+        self.activityLog = activityLog
         self.run = run
-        self.undo = undo
         self.persistsPreferences = persistsPreferences
         self.importFiles = importFiles
     }
@@ -64,7 +64,21 @@ struct WorkspaceView: View {
                         // So is the filter bar. A floating pane moves nothing when it goes, so
                         // the control that was clicked is still under the pointer and still works.
                         .background(clickAwayWatcher)
+                    let switching = ui.viewTransition.isSoftened
                     content
+                        .blur(radius: switching && !reduceMotion ? 6 : 0)
+                        .opacity(switching ? 0.45 : 1)
+                        .overlay {
+                            theme.background
+                                .opacity(switching ? 0.25 : 0)
+                                .allowsHitTesting(false)
+                        }
+                        .allowsHitTesting(!switching)
+                        .clipped()
+                        .animation(
+                            switching ? .easeOut(duration: 0.12) : .smooth(duration: 0.25),
+                            value: switching
+                        )
                         // Switching sidebar views must not leave the sidebar's own list holding the
                         // keyboard — otherwise the first arrow key after a click walks the sidebar
                         // instead of the beads.
@@ -129,12 +143,14 @@ struct WorkspaceView: View {
             // why there is no remount), so whatever captured the old model re-arms here. The
             // session detached the old model; the window's undo stack starts over with the new.
             model.attachUndoManager(windowUndoManager)
+            ui.cancelViewSwitch()
             restoreStoredView()
             if let monitor = escapeMonitor.wrappedValue { NSEvent.removeMonitor(monitor) }
             escapeMonitor.wrappedValue = nil
             watchEscape()
         }
         .onChange(of: model.viewID) {
+            ui.syncCommittedView(model.viewID)
             if persistsPreferences { storedView = model.viewID.rawValue }
         }
         .onChange(of: model.selection) {
@@ -149,6 +165,7 @@ struct WorkspaceView: View {
         }
         .onAppear(perform: watchEscape)
         .onDisappear {
+            ui.cancelViewSwitch()
             if let monitor = escapeMonitor.wrappedValue { NSEvent.removeMonitor(monitor) }
             escapeMonitor.wrappedValue = nil
         }
@@ -213,29 +230,8 @@ struct WorkspaceView: View {
                 Button("Try Again") { Task { await model.load() } }
             }
         case .loaded:
-            if model.visibleIssues.isEmpty && model.presentedLayout != .board {
-                let narrowed = model.hasClearableFilters || !model.searchText.isEmpty
-                ContentUnavailableView {
-                    if narrowed {
-                        Label("Nothing matches", systemImage: "line.3.horizontal.decrease.circle")
-                    } else {
-                        Label("No issues", systemImage: "line.3.horizontal.decrease.circle")
-                    }
-                } description: {
-                    if narrowed {
-                        Text("No issues in \(model.viewTitle) match this view's filters.")
-                    } else {
-                        Text("\(model.viewTitle) is empty.")
-                    }
-                } actions: {
-                    if model.hasClearableFilters || !model.searchText.isEmpty {
-                        Button("Clear Filters") {
-                            model.clearFilters()
-                            model.searchText = ""
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let empty = model.emptyState {
+                emptyContent(for: empty)
             } else if model.presentedLayout == .board, let split = model.boardNeedsSplitting {
                 // Only reached by asking for the board: a view never opens here on its own. Say
                 // so, and offer the groupings that would split it, or the list.
@@ -259,7 +255,9 @@ struct WorkspaceView: View {
             } else {
                 switch model.presentedLayout {
                 case .list: IssueListView(model: model, columns: ui.columns)
-                case .board: IssueBoardView(model: model, ui: ui)
+                case .board:
+                    IssueBoardView(model: model, ui: ui)
+                        .id(model.viewID)
                 case .tree: IssueOutlineView(model: model)
                 }
             }
@@ -281,6 +279,7 @@ struct WorkspaceView: View {
         escapeMonitor.wrappedValue = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { @MainActor event in
             guard event.keyCode == 53,
                   event.window?.identifier?.rawValue.contains("dependencies") != true,
+                  event.window?.identifier?.rawValue.contains("activity") != true,
                   model.selection != nil,
                   model.draft == nil,
                   model.pendingChange == nil,
@@ -338,6 +337,57 @@ struct WorkspaceView: View {
             return String(localized: "Backed up to \(destination) · \(size). Click to back up now.", comment: "Tooltip: the backup folder, then the database size")
         }
         return String(localized: "Backed up to \(destination). Click to back up now.", comment: "Tooltip: the backup folder")
+    }
+
+    @ViewBuilder
+    private func emptyContent(for empty: WorkspaceModel.EmptyState) -> some View {
+        switch empty {
+        case .emptyDatabase:
+            ContentUnavailableView {
+                Label {
+                    Text("No beads yet")
+                } icon: {
+                    Image(systemName: "circle.hexagongrid.circle")
+                        .foregroundStyle(theme.accent)
+                }
+            } description: {
+                if model.canEdit {
+                    Text("Create your first bead to start tracking work in \(model.title).")
+                } else {
+                    Text("This database has no beads yet.")
+                }
+            } actions: {
+                if model.canEdit {
+                    Button {
+                        run(.newBead)
+                    } label: {
+                        Label("Create a Bead", systemImage: "plus")
+                    }
+                    .buttonStyle(ThemedAccentButtonStyle(size: .regular))
+                    .help("Create a bead (⌘N)")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .filteredEmpty:
+            ContentUnavailableView {
+                Label("Nothing matches", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("No issues in \(model.viewTitle) match this view's filters.")
+            } actions: {
+                Button("Clear Filters") {
+                    model.clearFilters()
+                    model.searchText = ""
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .emptyView:
+            ContentUnavailableView {
+                Label("No issues", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("\(model.viewTitle) is empty.")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     /// One sheet, shown for whichever thing is open; a change being confirmed wins.
@@ -400,39 +450,21 @@ struct WorkspaceView: View {
             Button {
                 run(.newBead)
             } label: {
-                Label("New Bead", systemImage: "plus")
+                Image(systemName: "plus")
             }
+            .buttonStyle(ThemedAccentButtonStyle(size: .toolbar))
             .disabled(!model.canEdit)
+            .accessibilityLabel("New Bead")
             .help("Create a bead (⌘N)")
 
-            Menu {
-                if model.activity.isEmpty {
-                    Text("No changes this session")
-                }
-                ForEach(model.activity) { record in
-                    Button {
-                        if let id = record.issueID { model.selection = id }
-                    } label: {
-                        Label(
-                            "\(record.summary) · \(record.date.formatted(date: .omitted, time: .shortened))",
-                            systemImage: record.succeeded ? "checkmark.circle" : "xmark.octagon"
-                        )
-                    }
-                    .help(record.message ?? String(localized: "Applied and verified", comment: "Tooltip on a change that landed"))
-                    // Bead changes are taken back with ⌘Z, not here: this menu is the history.
-                    if record.undo != nil {
-                        Button {
-                            undo(record)
-                        } label: {
-                            Label("Undo: turn the journal back off", systemImage: "arrow.uturn.backward")
-                        }
-                        .help("Writes the journal settings back to off, in this workspace's bd config")
-                    }
-                }
+            let hasFailedSync = activityLog?.hasFailedSyncInCurrentSession(workspacePath: ui.currentWorkspacePath) ?? false
+            Button {
+                run(.showActivity)
             } label: {
-                Label("Changes", systemImage: "clock.arrow.circlepath")
+                Label("Activity", systemImage: "list.bullet.rectangle")
+                    .foregroundStyle(hasFailedSync ? theme.blocked : theme.text)
             }
-            .help("Changes made this session")
+            .help("Open the Activity log (⇧⌘L)")
 
             Button {
                 run(.toggleDetails)

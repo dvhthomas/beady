@@ -48,8 +48,8 @@ Right-click to expand or collapse everything.
 
 {{< shot name="tree" crop="600" alt="The tree layout focused on the Offline maps epic with its six children beneath it." caption="Focused on one epic. The focus is the chip at the top left; its ✕ lets go." >}}
 
-When a filter matches a child but not its parent, the ancestors stay visible—dimmed, italicised,
-and tagged **Outside view**—so nothing looks orphaned.
+When a filter matches a child but not its parent, the ancestors stay visible—dimmed and
+italicised—so nothing looks orphaned.
 
 ### Focus
 
@@ -89,7 +89,7 @@ the description, notes and close reason.
 
 Both are ordinary bd labels (`pinned` and `starred`), so `bd list --label pinned` sees
 exactly what Beady sees. The mark appears at once and is written behind it. If the write
-fails, the mark goes back and the Changes menu says why.
+fails, the mark goes back and the Activity log says why.
 
 > bd also has a built-in *status* called pinned. That's a different thing. The label is
 > Beady's "show me this first".

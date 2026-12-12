@@ -11,7 +11,8 @@ that shows exactly what will happen.**
 
 ## Creating a bead
 
-Press {{< k "⌘N" >}}.
+Click the accented **+** button in the toolbar, press {{< k "⌘N" >}}, or click **Create a Bead**
+when viewing an empty database.
 
 {{< shot name="new-bead" alt="The New Bead form: a title field, then a type menu, priority buttons from P0 to P4 and a parent menu on one line, a description box, and Cancel and Review buttons." caption="A new bead needs a title; type, priority, parent and description are there if you want them." >}}
 
@@ -46,8 +47,10 @@ Every change goes through the same four steps:
 4. **A read-back** afterwards. If anything goes wrong, Beady re-reads the bead to find out
    whether the change landed, failed or is uncertain. It never guesses.
 
-{{< k "⌘Z" >}} takes back a change to a bead. The **Changes** menu in the toolbar is the
-history of what Beady has written this session, and whether each write was verified.
+{{< k "⌘Z" >}} takes back a change to a bead. The **Activity** window ({{< k "⇧⌘L" >}}, or the
+button in the toolbar) is a read-only log of saves, syncs, bead edits, backups, and failures,
+grouped by app session with views for **All**, **Syncs**, **Failed Syncs**, **Changes**, and
+**Failures** — plus a link to open your git remote when one is configured.
 
 ## When someone else is working on a bead
 
@@ -65,7 +68,7 @@ Knowing who changed what comes from bd's events journal (bd 1.3 and later). When
 writable workspace where the journal is off, Beady turns it on. This is a workspace setting,
 so from then on every `bd` command there records to it, agents' included.
 
-- The change is listed under **Changes**, with an **Undo** that turns it back off.
+- The change is listed in **Activity** ({{< k "⇧⌘L" >}}), with an **Undo** button that turns it back off.
 - To stop Beady doing this, switch off *Turn on bd's change journal in workspaces that don't
   have it* in Settings ({{< k "⌘," >}}).
 - Where bd's own defaults still stand, Beady also shortens the journal's retention from a

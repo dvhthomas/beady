@@ -39,13 +39,14 @@ final class AppSession {
     private(set) var recentPaths: [String]
     /// A git repository without a database, waiting for the user's yes or no.
     private(set) var databaseOffer: NewDatabaseOffer?
-    /// True while bd is making a database the user said yes to.
-    private(set) var isCreatingDatabase = false
     /// A folder with bd's configuration and no database, usually a fresh clone, waiting for a
     /// yes or no to bd's bootstrap plan.
     private(set) var bootstrapOffer: BootstrapOfferAlert?
-    /// True while bd is fetching or setting up a database the user said yes to.
-    private(set) var isBootstrapping = false
+    /// Non-nil while bd is creating or bootstrapping a database; lets the UI show progress and cancel.
+    private(set) var databaseSetup: DatabaseSetupProgress? {
+        didSet { ui.isSettingUpDatabase = databaseSetup != nil }
+    }
+    @ObservationIgnored private var databaseSetupTask: Task<Void, Never>?
     /// The setting: turn bd's change journal on in workspaces that don't have it. On by default;
     /// nil preferences (the offscreen snapshots) mean nothing is ever written.
     var turnsOnJournal: Bool {
@@ -108,6 +109,9 @@ final class AppSession {
     /// The Library tier of views: ~/Library/Application Support/Beady/views, one .beadyview each.
     /// Nil when preferences are off, so snapshots never touch it.
     @ObservationIgnored private let viewsDirectory: URL?
+    /// Local JSONL activity log in ~/Library/Application Support/Beady/activity.jsonl.
+    /// In-memory only when preferences are off (offscreen snapshots).
+    let activityLog: AppActivityLog
 
     /// `--workspace <path>` on the command line wins over the most recent workspace.
     init(arguments: [String] = CommandLine.arguments, preferences: UserDefaults? = .standard) {
@@ -121,9 +125,11 @@ final class AppSession {
         language = chosen
         languageAtLaunch = chosen
         syncsLibrary = preferences?.bool(forKey: Self.syncsLibraryKey) ?? false
-        viewsDirectory = preferences == nil ? nil : FileManager.default
+        let supportDirectory = preferences == nil ? nil : FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Beady/views", isDirectory: true)
+            .appendingPathComponent("Beady", isDirectory: true)
+        viewsDirectory = supportDirectory?.appendingPathComponent("views", isDirectory: true)
+        activityLog = AppActivityLog(fileURL: supportDirectory?.appendingPathComponent("activity.jsonl"))
         recentPaths = (UserDefaults.standard.stringArray(forKey: Self.recentsKey) ?? [])
             .filter { FileManager.default.fileExists(atPath: $0) }
         publishRecents()
@@ -145,6 +151,7 @@ final class AppSession {
     /// Opens a database, offers to make one in a git repository that has none, or says why
     /// neither can happen. The decision is `WorkspaceOpening`'s; this gathers the facts.
     func open(_ url: URL) {
+        guard databaseSetup == nil else { return }
         let found = BeadsWorkspace.inspect(url)
         let folder = ChosenFolder(
             path: found.projectDirectory.path,
@@ -194,21 +201,27 @@ final class AppSession {
         }
     }
 
-    /// Yes to bd's bootstrap plan: run it inside the folder, then open the folder.
+    /// Yes to bd's bootstrap plan: run it off the main thread, then open the folder.
     func runBootstrap() {
-        guard let alert = bootstrapOffer, !isBootstrapping else { return }
+        guard let alert = bootstrapOffer, databaseSetup == nil else { return }
         bootstrapOffer = nil
-        isBootstrapping = true
         let url = URL(fileURLWithPath: alert.offer.projectPath)
-        Task {
-            defer { isBootstrapping = false }
-            do {
-                _ = try await BDGateway.forNewWorkspace(at: url).run(.bootstrap)
-                openWorkspace(url)
-            } catch {
-                openError = String(localized: "Couldn't set up the beads database in \(alert.offer.folderName): \(error.localizedDescription)", comment: "The folder's name, then bd's error")
+        let progress = DatabaseSetupProgress(
+            kind: .bootstrapping(clonesFromRemote: alert.offer.plan.clonesFromRemote),
+            folderName: alert.offer.folderName,
+            command: alert.command
+        )
+        startDatabaseSetup(
+            progress,
+            command: .bootstrap,
+            at: url,
+            errorMessage: { error in
+                String(localized: "Couldn't set up the beads database in \(alert.offer.folderName): \(error.localizedDescription)", comment: "The folder's name, then bd's error")
+            },
+            onSuccess: { [weak self] in
+                self?.openWorkspace(url)
             }
-        }
+        )
     }
 
     /// No to the plan: nothing is written, and nothing is remembered.
@@ -216,21 +229,68 @@ final class AppSession {
         bootstrapOffer = nil
     }
 
-    /// Yes to the offer: run bd init, then open the folder like any other workspace.
+    /// Yes to the offer: run bd init off the main thread, then open the folder like any other workspace.
     func createDatabase() {
-        guard let offer = databaseOffer, !isCreatingDatabase else { return }
+        guard let offer = databaseOffer, databaseSetup == nil else { return }
         databaseOffer = nil
-        isCreatingDatabase = true
         let url = URL(fileURLWithPath: offer.plan.projectPath)
-        Task {
-            defer { isCreatingDatabase = false }
+        let progress = DatabaseSetupProgress(
+            kind: .creating,
+            folderName: offer.plan.folderName,
+            command: offer.command
+        )
+        startDatabaseSetup(
+            progress,
+            command: .initDatabase(prefix: offer.plan.prefix),
+            at: url,
+            errorMessage: { error in
+                String(localized: "Couldn't create a beads database in \(offer.plan.folderName): \(error.localizedDescription)", comment: "The folder's name, then bd's error")
+            },
+            onSuccess: { [weak self] in
+                self?.open(url)
+            }
+        )
+    }
+
+    /// Cancels an in-flight `bd init` or `bd bootstrap` (which terminates the child process) and clears the overlay.
+    func cancelDatabaseSetup() {
+        databaseSetupTask?.cancel()
+        databaseSetupTask = nil
+        databaseSetup = nil
+    }
+
+    private func startDatabaseSetup(
+        _ progress: DatabaseSetupProgress,
+        command: BDCommand,
+        at url: URL,
+        errorMessage: @escaping (Error) -> String,
+        onSuccess: @escaping () -> Void
+    ) {
+        databaseSetup = progress
+        openError = nil
+        databaseSetupTask = Task {
             do {
-                _ = try await BDGateway.forNewWorkspace(at: url).run(.initDatabase(prefix: offer.plan.prefix))
-                open(url)
+                try await Self.runNewWorkspaceCommand(command, at: url)
+                guard !Task.isCancelled, self.databaseSetup?.id == progress.id else { return }
+                self.databaseSetup = nil
+                self.databaseSetupTask = nil
+                onSuccess()
             } catch {
-                openError = String(localized: "Couldn't create a beads database in \(offer.plan.folderName): \(error.localizedDescription)", comment: "The folder's name, then bd's error")
+                guard self.databaseSetup?.id == progress.id else { return }
+                self.databaseSetup = nil
+                self.databaseSetupTask = nil
+                if error is CancellationError || Task.isCancelled { return }
+                self.openError = errorMessage(error)
             }
         }
+    }
+
+    /// Runs `BDGateway.forNewWorkspace` and `gateway.run` off the main actor while inheriting
+    /// structured task cancellation from the caller.
+    private nonisolated static func runNewWorkspaceCommand(_ command: BDCommand, at url: URL) async throws {
+        try Task.checkCancellation()
+        let gateway = try BDGateway.forNewWorkspace(at: url)
+        _ = try await gateway.run(command)
     }
 
     /// No to the offer: nothing is written, and nothing is remembered.
@@ -245,8 +305,9 @@ final class AppSession {
             let store = BDStore(gateway: gateway)
             workspace = gateway.workspace
             let path = gateway.workspace.projectDirectory.path
+            let workspaceName = gateway.workspace.displayName
             model = WorkspaceModel(
-                title: gateway.workspace.displayName,
+                title: workspaceName,
                 store: store,
                 preferences: preferences,
                 viewsDirectory: viewsDirectory,
@@ -257,7 +318,10 @@ final class AppSession {
                 ),
                 syncCadence: syncCadence(at: path),
                 noteSyncCadence: { [weak self] in self?.rememberSyncCadence($0, at: path) },
-                liveSaveDelay: .milliseconds(300)
+                liveSaveDelay: .milliseconds(300),
+                onLogEvent: { [weak self] event in
+                    self?.activityLog.append(event, workspaceName: workspaceName, workspacePath: path)
+                }
             )
             openError = nil
             ui.currentWorkspacePath = path
@@ -425,6 +489,7 @@ final class AppSession {
         turnsOnJournal = true
         language = nil
         syncsLibrary = false
+        if plan.removesLibrary { activityLog.clear() }
         do {
             try ConfigurationReset.perform(
                 plan,
@@ -630,7 +695,7 @@ final class AppSession {
             ui.showsGraphPane.toggle()
             if ui.showsGraphPane { ui.showsInspector = true }
         case .showShortcuts: ui.showsShortcuts = true
-        case .showView(let id): model?.viewID = id
+        case .showView(let id): if let model { ui.switchView(to: id, in: model) }
         case .saveView: model?.save()
         case .saveViewAs: ui.promptSaveAsNewView(suggesting: model.map { $0.view.isBuiltIn ? "" : $0.view.name } ?? "")
         case .resetView: model?.reset()
@@ -680,6 +745,8 @@ final class AppSession {
             model?.stopSync()
         case .workspaceSetup:
             if model != nil { ui.promptWorkspaceSetup() }
+        case .showActivity:
+            ui.openActivity()
         case .openSettings: NSApp?.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         case .chooseTheme: ui.showsThemes = true
         case .setTextSize(let size): themes.textSize = size

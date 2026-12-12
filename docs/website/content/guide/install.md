@@ -62,6 +62,9 @@ folder itself. Beady reopens the last workspace each time it launches.
 
 If you choose a folder that holds a git repository but no `.beads`, Beady offers to create a
 database there. It shows the exact `bd init` line it will run, and Cancel writes nothing.
+While `bd` initializes or fetches a database, a progress overlay shows the running command with a
+**Cancel** button (or Escape) to stop it if you don't want to wait. Once an empty database opens,
+Beady prompts you to create your first bead.
 The defaults are the fewest that make a workspace Beady can open:
 
 - **A prefix from the folder's name**, lowercased and tidied: `Tile Engine` becomes

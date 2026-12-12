@@ -1,3 +1,4 @@
+import AppKit
 import BeadsCore
 import BeadsPresentation
 import SwiftUI
@@ -77,17 +78,34 @@ struct SharingPopover: View {
                     Text("Shared through \(remote.name)", comment: "Sharing popover: the remote's name")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text(remote.displayURL)
+                    Text(verbatim: remote.displayURL)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .lineLimit(2)
                         .truncationMode(.middle)
+                    if let webURL = remote.webURL {
+                        Button {
+                            NSWorkspace.shared.open(webURL)
+                        } label: {
+                            Label("Open Remote", systemImage: "arrow.up.right.square")
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .help("Open repository in browser (beads sync to refs/dolt/data)")
+                        .padding(.top, 2)
+                    }
                 }
             }
 
             if let notice = model.sharingNotice {
                 SharingNotice(text: notice, isFailure: model.sharingNoticeIsFailure)
+                Button("View Activity…") {
+                    ui.showsSharingPopover = false
+                    ui.openActivity(view: model.sharingNoticeIsFailure ? .failedSyncs : .syncs)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
             }
 
             if let side = ui.confirmingConflictSide {

@@ -50,6 +50,7 @@ bd backup restore /path/to/backup --force
 | What | Where |
 |---|---|
 | Your saved views | `~/Library/Application Support/Beady/views` |
+| Activity log | `~/Library/Application Support/Beady/activity.jsonl` (trimmed to 10 sessions or 256 KB; removed by `brew uninstall --zap beady`) |
 | Settings, recent workspaces, each view's state | macOS preferences for Beady |
 | Your beads | Your project's `.beads` folder, managed by bd |
 {.table-scroll}

@@ -42,6 +42,11 @@ struct BeadyApp: App {
         }
         .defaultSize(width: 1100, height: 720)
 
+        Window("Activity", id: "activity") {
+            ActivityWindow(session: session)
+        }
+        .defaultSize(width: 820, height: 560)
+
         Settings {
             SettingsView(themes: session.themes, session: session)
                 .themed(session.themes)
@@ -83,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct RootView: View {
     let session: AppSession
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         content
@@ -96,6 +102,7 @@ struct RootView: View {
             }
             // Only a view can open a window; commands ask through the UI state.
             .onChange(of: session.ui.graphWindowRequests) { openWindow(id: "dependencies") }
+            .onChange(of: session.ui.activityWindowRequests) { openWindow(id: "activity") }
     }
 
     @ViewBuilder
@@ -107,14 +114,23 @@ struct RootView: View {
                 // until the window's key state next changes. WorkspaceView re-arms itself when
                 // a different model arrives, so the hierarchy genuinely swaps in place.
                 WorkspaceView(
-                    model: model, ui: session.ui, themes: session.themes, run: session.run,
-                    undo: session.undo, importFiles: session.importViews
+                    model: model, ui: session.ui, themes: session.themes, activityLog: session.activityLog,
+                    run: session.run, importFiles: session.importViews
                 )
             } else {
                 WelcomeView(session: session)
             }
         }
         .frame(minWidth: 960, minHeight: 600)
+        .overlay {
+            if let progress = session.databaseSetup {
+                DatabaseSetupOverlay(progress: progress) {
+                    session.cancelDatabaseSetup()
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: session.databaseSetup != nil)
         // The welcome screen shows open errors inline; with a workspace open they need an alert.
         .alert("Couldn't Open Workspace", isPresented: showsOpenError) {
             Button("OK", role: .cancel) { session.dismissOpenError() }
@@ -206,12 +222,13 @@ struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             item(.openWorkspace)
+                .disabled(session.databaseSetup != nil)
             Menu("Open Recent") {
                 ForEach(session.recentPaths, id: \.self) { path in
                     Button(path) { session.open(URL(fileURLWithPath: path)) }
                 }
             }
-            .disabled(session.recentPaths.isEmpty)
+            .disabled(session.recentPaths.isEmpty || session.databaseSetup != nil)
             Divider()
             item(.closeWorkspace, needsWorkspace: true)
         }
@@ -257,6 +274,7 @@ struct AppCommands: Commands {
             item(.shareBeads, needsWorkspace: true)
                 .disabled(session.model?.sharingSummary?.actions.contains(.share) != true)
             item(.workspaceSetup, needsWorkspace: true)
+            item(.showActivity)
         }
         CommandGroup(after: .sidebar) {
             ForEach(WorkspaceModel.Layout.allCases) { layout in
@@ -283,5 +301,52 @@ struct AppCommands: Commands {
         Button(command.title) { session.run(command) }
             .keyboardShortcut(command.menuShortcut)
             .disabled(needsWorkspace && session.model == nil)
+    }
+}
+
+/// Modal in-window overlay while `bd init` or `bd bootstrap` runs off the main thread, giving
+/// immediate visual feedback and a Cancel action that terminates the subprocess.
+struct DatabaseSetupOverlay: View {
+    @Environment(\.theme) private var theme
+    let progress: DatabaseSetupProgress
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(theme.appearance == .dark ? 0.45 : 0.25)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                Text(progress.title)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                Text(progress.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: progress.command)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(theme.secondaryText)
+                    .textSelection(.enabled)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(theme.background, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(24)
+            .frame(width: 420)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(theme.border, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(theme.appearance == .dark ? 0.45 : 0.18), radius: 20, y: 8)
+        }
     }
 }
