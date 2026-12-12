@@ -81,3 +81,38 @@ struct NewDatabasePlanTests {
         #expect(message.contains("commit"), "bd init commits its files to the repository; say so")
     }
 }
+
+@Suite("Database setup progress")
+struct DatabaseSetupProgressTests {
+    @Test("creating a database names the folder, explains the wait, and keeps the command")
+    func creating() {
+        let progress = DatabaseSetupProgress(
+            kind: .creating,
+            folderName: "Tile Engine",
+            command: "cd '/Users/ada/code/Tile Engine' && bd init --non-interactive --skip-agents --skip-hooks --prefix=tile-engine"
+        )
+        #expect(progress.folderName == "Tile Engine")
+        #expect(progress.title == "Creating a beads database in Tile Engine…")
+        #expect(progress.subtitle.contains("initializing"))
+        #expect(progress.command.contains("bd init"))
+    }
+
+    @Test("bootstrapping distinguishes remote clone from local setup")
+    func bootstrapping() {
+        let cloning = DatabaseSetupProgress(
+            kind: .bootstrapping(clonesFromRemote: true),
+            folderName: "Tile Engine",
+            command: "cd '/Users/ada/code/Tile Engine' && bd bootstrap --yes"
+        )
+        let local = DatabaseSetupProgress(
+            kind: .bootstrapping(clonesFromRemote: false),
+            folderName: "Tile Engine",
+            command: "cd '/Users/ada/code/Tile Engine' && bd bootstrap --yes"
+        )
+        #expect(cloning.title == "Getting beads for Tile Engine…")
+        #expect(local.title == "Setting up the beads database in Tile Engine…")
+        #expect(cloning.subtitle.contains("cancel"))
+        #expect(local.subtitle == cloning.subtitle)
+        #expect(cloning.id != local.id)
+    }
+}

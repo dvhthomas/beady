@@ -58,7 +58,7 @@ struct SidebarView: View {
         }
         // The chosen view is never hidden: saving a new view, importing one or picking one from
         // the palette lands in a folded section often enough that the section opens to show it.
-        .onChange(of: model.viewID, initial: true) { reveal(model.viewID) }
+        .onChange(of: highlightedViewID, initial: true) { reveal(highlightedViewID) }
     }
 
     /// Title, then the + where the section takes one, then the disclosure: both at a fixed size,
@@ -124,8 +124,12 @@ struct SidebarView: View {
         Set(collapsedSections.split(separator: ",").map(String.init))
     }
 
+    private var highlightedViewID: IssueView.ID {
+        ui.viewTransition.displayedView(committed: model.viewID)
+    }
+
     private func row(_ entry: SidebarEntry) -> some View {
-        SidebarRowLabel(entry: entry, isSelected: entry.id == model.viewID)
+        SidebarRowLabel(entry: entry, isSelected: entry.id == highlightedViewID)
         .tag(entry.id)
         .help(entry.help)
         .contextMenu {
@@ -151,7 +155,10 @@ struct SidebarView: View {
     }
 
     private var selection: Binding<IssueView.ID?> {
-        Binding(get: { model.viewID }, set: { if let id = $0 { model.viewID = id } })
+        Binding(
+            get: { highlightedViewID },
+            set: { if let id = $0 { ui.switchView(to: id, in: model) } }
+        )
     }
 }
 

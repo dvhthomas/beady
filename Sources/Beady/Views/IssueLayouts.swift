@@ -284,16 +284,6 @@ private struct TreeIssueRow: View {
             if let snapshot, let reason = BlockedReason.of(issue.id, in: snapshot) {
                 WaitingMark(reason: reason, snapshot: snapshot, open: openBlocker)
             }
-            if !node.isMatch {
-                Text("Outside view", comment: "Tag on a dimmed ancestor row in Tree layout shown only for parent context because it does not match the current view's filters")
-                    .font(.caption2)
-                    .rowForeground(theme.secondaryText, secondary: true)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(theme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
-                    .fixedSize()
-            }
             Spacer(minLength: 8)
             if let completion = snapshot?.progress(of: issue.id) {
                 CompletionMeter(completion: completion)

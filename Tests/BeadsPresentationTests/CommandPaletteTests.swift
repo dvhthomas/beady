@@ -168,6 +168,10 @@ struct CommandPaletteTests {
         #expect(AppCommand.focusSearch.bindings.first?.isPlainKey == true)
         #expect(AppCommand.refresh.bindings.allSatisfy { !$0.isPlainKey })
         #expect(AppCommand.newBead.group == "Beads")
+        #expect(AppCommand.showActivity.shortcut == "⇧⌘L")
+        #expect(CommandCatalog.results(for: "activity", model: model).first == .showActivity)
+        #expect(CommandCatalog.results(for: "failed syncs", model: model).contains(.showActivity))
+        #expect(CommandCatalog.results(for: "log", model: model).contains(.showActivity))
         #expect(CommandCatalog.results(for: "", model: model).allSatisfy { !$0.group.isEmpty })
     }
 }

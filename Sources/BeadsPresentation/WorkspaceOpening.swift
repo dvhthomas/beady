@@ -215,3 +215,44 @@ public struct NewDatabasePlan: Equatable, Sendable {
         )
     }
 }
+
+/// Progress state while `bd init` or `bd bootstrap` runs off the main thread, so the UI stays
+/// responsive and lets the user cancel if bd takes too long.
+public struct DatabaseSetupProgress: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable {
+        case creating
+        case bootstrapping(clonesFromRemote: Bool)
+    }
+
+    public let id: UUID
+    public let kind: Kind
+    public let folderName: String
+    public let command: String
+
+    public init(id: UUID = UUID(), kind: Kind, folderName: String, command: String) {
+        self.id = id
+        self.kind = kind
+        self.folderName = folderName
+        self.command = command
+    }
+
+    public var title: String {
+        switch kind {
+        case .creating:
+            String(localized: "Creating a beads database in \(folderName)…", bundle: .module, comment: "Progress overlay title while bd init runs; the folder's name")
+        case .bootstrapping(true):
+            String(localized: "Getting beads for \(folderName)…", bundle: .module, comment: "Progress overlay title while bd bootstrap clones from remote; the folder's name")
+        case .bootstrapping(false):
+            String(localized: "Setting up the beads database in \(folderName)…", bundle: .module, comment: "Progress overlay title while bd bootstrap runs; the folder's name")
+        }
+    }
+
+    public var subtitle: String {
+        switch kind {
+        case .creating:
+            String(localized: "bd is initializing the database. This usually takes a few seconds.", bundle: .module, comment: "Progress overlay detail while bd init runs")
+        case .bootstrapping:
+            String(localized: "bd is setting up the database. You can cancel if this takes too long.", bundle: .module, comment: "Progress overlay detail while bd bootstrap runs")
+        }
+    }
+}

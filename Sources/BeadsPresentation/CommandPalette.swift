@@ -91,6 +91,8 @@ public enum AppCommand: Equatable, Sendable, Identifiable {
     case stopSync
     /// Open the Workspace Setup sheet.
     case workspaceSetup
+    /// Open the Activity log window.
+    case showActivity
     case setSidebarStyle(SidebarStyle)
     case chooseTheme
     case setTextSize(TextSize)
@@ -143,6 +145,7 @@ public enum AppCommand: Equatable, Sendable, Identifiable {
         case .syncNow: "sync-now"
         case .stopSync: "stop-sync"
         case .workspaceSetup: "workspace-setup"
+        case .showActivity: "show-activity"
         case .setSidebarStyle(let style): "sidebar-\(style.rawValue)"
         case .chooseTheme: "choose-theme"
         case .setTextSize(let size): "text-size-\(size.rawValue)"
@@ -197,6 +200,7 @@ public enum AppCommand: Equatable, Sendable, Identifiable {
         case .syncNow: SharingAction.sync.title
         case .stopSync: String(localized: "Stop Syncing", bundle: .module, comment: "Command: stop the sync that is running")
         case .workspaceSetup: String(localized: "Workspace Setup…", bundle: .module, comment: "Command: open the Workspace Setup sheet")
+        case .showActivity: String(localized: "Show Activity", bundle: .module, comment: "Command: open the Activity log window")
         case .setSidebarStyle(let style): String(localized: "Sidebar: \(style.title)", bundle: .module, comment: "Command; the value is Themed or Translucent")
         case .chooseTheme: String(localized: "Theme…", bundle: .module, comment: "Command")
         case .setTextSize(let size): String(localized: "Text Size: \(size.title)", bundle: .module, comment: "Command; the value is a text size such as Large")
@@ -249,6 +253,7 @@ public enum AppCommand: Equatable, Sendable, Identifiable {
         case .syncNow: ["sync", "pull", "push", "remote", "send", "receive", "fetch", "dolt"]
         case .stopSync: ["stop", "cancel", "abort", "interrupt", "sync", "halt"]
         case .workspaceSetup: ["setup", "configuration", "health", "doctor", "worktrees", "hooks", "remote", "sharing", "backup", "status"]
+        case .showActivity: ["activity", "log", "logs", "sync", "syncs", "failed", "history", "changes", "errors", "events"]
         case .setSidebarStyle: ["sidebar", "translucent", "vibrancy", "material", "native"]
         case .goBack: ["back", "previous", "return", "undo navigation"]
         case .goForward: ["forward", "next", "again"]
@@ -266,7 +271,7 @@ public enum AppCommand: Equatable, Sendable, Identifiable {
     public var group: String {
         switch self {
         case .openWorkspace, .closeWorkspace, .switchWorkspace, .nextWorkspace, .refresh, .backUpNow, .setUpBackup, .turnOnJournal,
-             .shareBeads, .syncNow, .stopSync, .workspaceSetup: String(localized: "Workspace", bundle: .module, comment: "Command group")
+             .shareBeads, .syncNow, .stopSync, .workspaceSetup, .showActivity: String(localized: "Workspace", bundle: .module, comment: "Command group")
         case .newBead, .editSelected, .toggleMark, .showGraph: Self.beadsGroup
         case .focusSearch, .addFilter, .clearFilters: String(localized: "Find", bundle: .module, comment: "Command group")
         case .displayOptions, .toggleDetails, .toggleGraphPane, .setLayout, .setGrouping, .setOrdering,
@@ -304,6 +309,7 @@ public enum AppCommand: Equatable, Sendable, Identifiable {
         case .toggleMark(let mark): [KeyBinding(mark == .pinned ? "p" : "s", [.command, .shift])]
         case .showGraph: [KeyBinding("g", .command)]
         case .toggleGraphPane: [KeyBinding("g", [.command, .shift])]
+        case .showActivity: [KeyBinding("l", [.command, .shift])]
         case .openSettings: [KeyBinding(",", .command)]
         case .goBack: [KeyBinding("[", .command)]
         case .goForward: [KeyBinding("]", .command)]
@@ -405,6 +411,7 @@ public enum CommandCatalog {
             if actions.contains(.stop) { commands.append(.stopSync) }
         }
         commands.append(.workspaceSetup)
+        commands.append(.showActivity)
         // With the setting off, or after an Undo: the palette is where a change of mind goes.
         if model.canEdit, model.journal.canBeTurnedOn { commands.append(.turnOnJournal) }
         commands.append(.closeWorkspace)

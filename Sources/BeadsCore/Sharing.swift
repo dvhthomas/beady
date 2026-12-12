@@ -55,6 +55,108 @@ public struct DoltRemote: Equatable, Sendable {
         }
         return text
     }
+
+    /// A browsable web URL when the remote points to a git host or DoltHub repository.
+    public var webURL: URL? {
+        Self.webURL(for: url)
+    }
+
+    /// Derives a browsable HTTPS URL from a Dolt or git remote string, stripping transport prefixes
+    /// and embedded credentials, or returns `nil` for local/unsupported schemes.
+    public static func webURL(for rawURL: String) -> URL? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let text = trimmed.hasPrefix("git+") ? String(trimmed.dropFirst(4)) : trimmed
+
+        if text.lowercased().hasPrefix("dolthub://") {
+            let rest = String(text.dropFirst("dolthub://".count))
+            let segments = rest.split(separator: "/", omittingEmptySubsequences: true)
+            guard segments.count >= 2 else { return nil }
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "www.dolthub.com"
+            components.path = "/repositories/" + segments.joined(separator: "/")
+            return components.url
+        }
+
+        if let schemeRange = text.range(of: "://") {
+            let scheme = text[..<schemeRange.lowerBound].lowercased()
+            switch scheme {
+            case "http", "https":
+                guard var components = URLComponents(string: text),
+                      let host = components.host, !host.isEmpty else { return nil }
+                components.user = nil
+                components.password = nil
+                if host.lowercased() == "doltremoteapi.dolthub.com" {
+                    components.scheme = "https"
+                    components.host = "www.dolthub.com"
+                    let segments = components.path.split(separator: "/", omittingEmptySubsequences: true)
+                    if segments.count == 2 {
+                        components.path = "/repositories/" + segments.joined(separator: "/")
+                    } else {
+                        components.path = Self.normalizedWebPath(components.path)
+                    }
+                    return components.url
+                }
+                components.path = Self.normalizedWebPath(components.path)
+                return components.url
+
+            case "ssh":
+                guard var components = URLComponents(string: text),
+                      let host = components.host, !host.isEmpty,
+                      components.port == nil else { return nil }
+                components.scheme = "https"
+                components.user = nil
+                components.password = nil
+                let normalized = Self.normalizedWebPath(components.path)
+                guard !normalized.isEmpty, normalized != "/" else { return nil }
+                components.path = normalized
+                return components.url
+
+            default:
+                return nil
+            }
+        }
+
+        // SCP-style SSH: `git@github.com:org/repo.git`
+        if let at = text.firstIndex(of: "@") {
+            let afterAt = text[text.index(after: at)...]
+            if let colon = afterAt.firstIndex(of: ":"),
+               afterAt[..<colon].contains("/") == false {
+                let host = String(afterAt[..<colon])
+                var path = String(afterAt[afterAt.index(after: colon)...])
+                while path.hasPrefix("./") { path.removeFirst(2) }
+                while path.hasPrefix("/") { path.removeFirst() }
+                if path.hasSuffix(".git") { path.removeLast(4) }
+                while path.hasSuffix("/") { path.removeLast() }
+                guard !host.isEmpty, !path.isEmpty else { return nil }
+                var components = URLComponents()
+                components.scheme = "https"
+                components.host = host
+                components.path = "/" + path
+                return components.url
+            }
+        }
+
+        return nil
+    }
+
+    private static func normalizedWebPath(_ rawPath: String) -> String {
+        var path = rawPath
+        while path.hasPrefix("/./") {
+            path = "/" + String(path.dropFirst(3))
+        }
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        if path.hasSuffix(".git") {
+            path.removeLast(4)
+        }
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
 }
 
 /// How this database stands against one remote, from `bd federation status`.

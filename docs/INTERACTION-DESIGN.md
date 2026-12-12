@@ -76,7 +76,7 @@ merely re-rendered. The worked example throughout is the board: dropping a card 
     a change back works the way it does everywhere on the Mac: ⌘Z walks a stack, ⇧⌘Z walks back
     up it, the Edit menu names each step ("Undo Move bdv-1 to In Progress"), and a focused text
     field keeps its own typing undo. Never scatter per-item Undo buttons through a list — the
-    Changes menu is history, not a control panel. Two things keep this honest over a *shared*
+    Activity log is history, not a control panel. Two things keep this honest over a *shared*
     database that cannot be rolled back blind: each invocation is re-validated against that
     moment's data, and a step that can no longer apply raises the confirmation sheet with the
     problems spelled out and Apply disabled, so it explains itself instead of writing or dying

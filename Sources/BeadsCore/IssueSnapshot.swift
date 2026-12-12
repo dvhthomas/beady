@@ -29,6 +29,7 @@ public struct IssueSnapshot: Sendable {
     private let childIDs: [IssueID: [IssueID]]
     private let dependentIDs: [IssueID: [IssueID]]
     private let completionByID: [IssueID: Completion]
+    private let blockedReasonByID: [IssueID: BlockedReason]
 
     public init(issues: [Issue], catalog: StatusCatalog = .builtIn, unreadableRecordCount: Int = 0) {
         let sorted = issues.sorted { $0.id < $1.id }
@@ -78,6 +79,55 @@ public struct IssueSnapshot: Sendable {
             completion[parent] = Completion(closed: closed, total: allIDs.count)
         }
 
+        // Precompute blocked reasons once per load: list/board rows and filters ask on every render.
+        var directBlockers: [IssueID: (open: [Issue], external: [String])] = [:]
+        var dependencyBlocked: Set<IssueID> = []
+        for issue in sorted where catalog.category(of: issue.status) != .done {
+            let open = issue.dependencies
+                .filter { $0.kind == .blocks && $0.dependsOnID != issue.id }
+                .compactMap { index[$0.dependsOnID] }
+                .filter { catalog.category(of: $0.status) != .done }
+            let external = issue.dependencies
+                .filter { $0.kind == .blocks && $0.dependsOnID.rawValue.hasPrefix("external:") }
+                .map { String($0.dependsOnID.rawValue.dropFirst("external:".count)) }
+            if !open.isEmpty || !external.isEmpty {
+                directBlockers[issue.id] = (open, external)
+                dependencyBlocked.insert(issue.id)
+            }
+        }
+        var blockedReasons: [IssueID: BlockedReason] = [:]
+        for issue in sorted where catalog.category(of: issue.status) != .done {
+            let (open, external) = directBlockers[issue.id] ?? ([], [])
+            var ancestor: Issue?
+            if open.isEmpty && external.isEmpty {
+                var seen: Set<IssueID> = [issue.id]
+                var next = issue.parentID
+                while let pid = next, seen.insert(pid).inserted, let parent = index[pid] {
+                    if dependencyBlocked.contains(pid) {
+                        ancestor = parent
+                        break
+                    }
+                    next = parent.parentID
+                }
+            }
+            let declared = issue.status == "blocked"
+            guard !open.isEmpty || !external.isEmpty || ancestor != nil || declared else { continue }
+            let kind: BlockedReason.Kind = if !open.isEmpty || ancestor != nil {
+                .waitingOnBeads
+            } else if !external.isEmpty {
+                .waitingOnAnotherProject
+            } else {
+                .declared
+            }
+            let resolvedBlockers = !open.isEmpty ? open : (ancestor.map { [$0] } ?? [])
+            blockedReasons[issue.id] = BlockedReason(
+                kind: kind,
+                blockers: resolvedBlockers.sorted { $0.id < $1.id },
+                externalCapabilities: external.sorted(),
+                isDeclared: declared
+            )
+        }
+
         self.issues = sorted
         self.catalog = catalog
         self.unreadableRecordCount = unreadableRecordCount
@@ -85,6 +135,7 @@ public struct IssueSnapshot: Sendable {
         childIDs = children
         dependentIDs = dependents
         completionByID = completion
+        blockedReasonByID = blockedReasons
         labels = Set(sorted.flatMap(\.labels)).sorted()
         assignees = Set(sorted.compactMap(\.assignee)).sorted()
         types = Set(sorted.map(\.type)).sorted()
@@ -185,11 +236,21 @@ public struct IssueSnapshot: Sendable {
     }
 
     public func isBlocked(_ issue: Issue) -> Bool {
+        if let cached = byID[issue.id],
+           cached.status == issue.status,
+           cached.parentID == issue.parentID,
+           cached.dependencies == issue.dependencies {
+            return blockedReasonByID[issue.id] != nil
+        }
         guard !isDone(issue) else { return false }
         return issue.status == "blocked"
             || !openBlockers(of: issue).isEmpty
             || !externalBlockers(of: issue).isEmpty
             || blockedAncestor(of: issue) != nil
+    }
+
+    public func blockedReason(for id: IssueID) -> BlockedReason? {
+        blockedReasonByID[id]
     }
 
     /// The same snapshot with one bead replaced. Indexes are rebuilt, so blocked flags and

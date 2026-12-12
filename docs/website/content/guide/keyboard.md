@@ -61,6 +61,7 @@ Press {{< k "?" >}} in the app for the full list.
 | {{< k "⌘O" >}} | Open a workspace |
 | {{< k "⌃⌘O" >}} | Cycle through recent workspaces |
 | {{< k "⌘R" >}} | Refresh from bd |
+| {{< k "⇧⌘L" >}} | Activity log |
 | {{< k "⌘T" >}} | Theme picker |
 | {{< k "⌘," >}} | Settings |
 

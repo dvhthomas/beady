@@ -312,3 +312,33 @@ extension View {
         modifier(RowForeground(color: color, secondary: secondary))
     }
 }
+
+/// Primary call-to-action button painted with the active theme's accent and a contrast-safe
+/// foreground (`theme.onAccent`), used for the toolbar's `+` button and the empty-database CTA.
+struct ThemedAccentButtonStyle: ButtonStyle {
+    enum Size {
+        case toolbar
+        case regular
+    }
+
+    @Environment(\.theme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+    var size: Size = .regular
+
+    func makeBody(configuration: Configuration) -> some View {
+        let cornerRadius: CGFloat = size == .toolbar ? 6 : 8
+        let horizontalPadding: CGFloat = size == .toolbar ? 10 : 16
+        let verticalPadding: CGFloat = size == .toolbar ? 5 : 8
+        configuration.label
+            .font(size == .toolbar ? .body.weight(.semibold) : .body.weight(.medium))
+            .foregroundStyle(theme.onAccent)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(
+                theme.accent.opacity(configuration.isPressed ? 0.8 : 1.0),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}
